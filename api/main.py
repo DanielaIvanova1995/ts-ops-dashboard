@@ -6035,6 +6035,34 @@ def site_fix_prepare(body: SiteFixIn):
         raise HTTPException(status_code=502, detail=f"Couldn't draft fixes: {str(e)[:200]}")
 
 
+class SiteApplyItem(BaseModel):
+    key: str
+    draft: dict
+
+
+class SiteApplyIn(BaseModel):
+    items: list[SiteApplyItem]
+
+
+@app.post("/site/fix/apply", dependencies=[Depends(require_key)])
+def site_fix_apply(body: SiteApplyIn):
+    """APPLY approved drafted fixes to Shopify (SEO title/description, product description, image alt).
+    Only the drafts you pass are written. Logs before/after + marks tasks fixed. Never touches prices,
+    variants, publication or the theme."""
+    import site_health_apply as ap
+    try:
+        return {"ok": True, "results": ap.apply([i.dict() for i in (body.items or [])])}
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(status_code=502, detail=f"Couldn't apply: {str(e)[:200]}")
+
+
+@app.get("/site/fix/log", dependencies=[Depends(require_key)])
+def site_fix_log(limit: int = 200):
+    """What Claude actually changed (and what failed) via Site Health — the change log."""
+    import supabase_db as sdb
+    return {"log": sdb.site_fix_log_recent(limit=limit)}
+
+
 # ---- Quotes: Cedral cladding take-off → priced quote (all-AJW) ---------------------------------
 class CedralQuoteIn(BaseModel):
     system: str = "Lap"                 # "Lap" or "Click"

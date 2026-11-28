@@ -766,6 +766,22 @@ def audit(actor: str, action: str, detail: str = "", ref: str = "") -> bool:
         return False
 
 
+def site_fix_log_recent(limit: int = 200) -> list:
+    """What Claude ACTUALLY changed (or failed to) via Site Health, newest first — the applied +
+    failed product fixes. [{at, actor, action, detail, ref}] where action = 'product_fix'
+    (applied) | 'product_fix_failed'. detail is a JSON string {t, status, applied/attempted, before,
+    error}. Reuses the existing audit_log table, so no new table is needed."""
+    if not configured():
+        return []
+    try:
+        r = (_client().table("audit_log").select("at,actor,action,detail,ref")
+             .in_("action", ["product_fix", "product_fix_failed"])
+             .order("at", desc=True).limit(limit).execute())
+        return r.data or []
+    except Exception:  # noqa: BLE001
+        return []
+
+
 # ---- Site Health tasks (Phase 1: product checks → deduped, auto-closing tasks) --------------
 # One row per (kind, entity, check_type) = `key`. Re-running a scan REOPENS a fixed issue that's
 # back, auto-CLOSES an open issue that's gone, and LEAVES a dismissed issue dismissed. first_seen is

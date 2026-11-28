@@ -35,6 +35,10 @@ export default function SiteHealth() {
   const [notice, setNotice] = useState(null);
   const [drafts, setDrafts] = useState({});
   const [drafting, setDrafting] = useState(null);
+  const [applying, setApplying] = useState(null);
+  const [applied, setApplied] = useState({});     // key -> true | {error}
+  const [log, setLog] = useState(null);            // null = not loaded, [] = loaded
+  const [logOpen, setLogOpen] = useState(false);
 
   useEffect(() => {
     let k = null;
@@ -117,6 +121,44 @@ export default function SiteHealth() {
     finally { setDrafting(null); }
   }
 
+  async function applyFix(key) {
+    const draft = drafts[key];
+    if (!draft || draft.error) return;
+    setApplying(key);
+    try {
+      const res = await jsonFetch("/site/fix/apply", { method: "POST", body: JSON.stringify({ items: [{ key, draft }] }) });
+      const d = await res.json();
+      const r = (d.results || {})[key] || {};
+      if (r.ok) {
+        setApplied((m) => ({ ...m, [key]: true }));
+        setNotice({ kind: "ok", text: "Applied to the live store." });
+        setTimeout(() => setNotice(null), 1800);
+        if (logOpen) loadLog();
+      } else {
+        setApplied((m) => ({ ...m, [key]: { error: r.error || "failed" } }));
+      }
+    } catch (e) { setNotice({ kind: "warn", text: "Couldn't apply the fix." }); }
+    finally { setApplying(null); }
+  }
+
+  const loadLog = useCallback(async () => {
+    try {
+      const res = await jsonFetch("/site/fix/log?limit=200");
+      const d = await res.json();
+      setLog(d.log || []);
+    } catch (e) { setLog([]); }
+  }, [jsonFetch]);
+
+  function toggleLog() {
+    const open = !logOpen; setLogOpen(open);
+    if (open && log === null) loadLog();
+  }
+
+  function parseLogDetail(row) {
+    try { return typeof row.detail === "string" ? JSON.parse(row.detail) : (row.detail || {}); }
+    catch { return {}; }
+  }
+
   if (needKey) {
     return (
       <div className="wrap">
@@ -184,6 +226,7 @@ export default function SiteHealth() {
             <option value="product">Group: by product</option>
           </select>
           <button className="btn ghost" onClick={loadTasks}>Refresh</button>
+          <button className="btn ghost" onClick={toggleLog} title="What Claude has actually changed (and what failed)">{logOpen ? "Hide changes log" : "Changes log"}</button>
         </div>
         {summary && (
           <div className="sub" style={{ marginTop: 8 }}>
@@ -209,6 +252,50 @@ export default function SiteHealth() {
               <input type="number" className="numin" defaultValue={cfg.min_desc_chars} onBlur={(e) => saveCfg({ min_desc_chars: Number(e.target.value) })} /></span>
           </div>
         </details>
+      )}
+
+      {/* Changes log — what Claude actually changed / what failed */}
+      {logOpen && (
+        <div className="card" style={{ padding: 0, marginBottom: 14, overflow: "hidden" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "10px 14px", background: "#f7f8fa" }}>
+            <b>Changes log</b>
+            <span className="sub">What Claude has actually changed on the live store — and anything that failed.</span>
+            <span style={{ flex: 1 }} />
+            <button className="btn ghost" onClick={loadLog}>Refresh</button>
+          </div>
+          {log === null ? (
+            <div className="state" style={{ padding: 14 }}>Loading…</div>
+          ) : log.length === 0 ? (
+            <div className="state" style={{ padding: 14 }}>Nothing applied yet. Draft a fix, review it, then Apply — it&apos;ll show here.</div>
+          ) : (
+            log.map((row, i) => {
+              const d = parseLogDetail(row);
+              const failed = row.action === "product_fix_failed" || d.status === "failed";
+              return (
+                <div key={row.id || i} style={{ padding: "9px 14px", borderTop: "1px solid #f2f3f5" }}>
+                  <div style={{ display: "flex", alignItems: "flex-start", gap: 10 }}>
+                    <span className="pill" style={{ background: failed ? "#fdeaea" : "#e7f6ec", color: failed ? "#b22828" : "#245c34", padding: "2px 8px", borderRadius: 999, fontSize: 11, fontWeight: 700, whiteSpace: "nowrap" }}>
+                      {failed ? "FAILED" : "CHANGED"}
+                    </span>
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div style={{ fontWeight: 600 }}>{d.t || row.detail}</div>
+                      <div className="sub" style={{ marginTop: 1 }}>
+                        {row.at ? new Date(row.at).toLocaleString("en-GB") : ""}{row.ref ? ` · product ${row.ref}` : ""}
+                      </div>
+                      {!failed && d.before && (d.before.seo || d.before.descriptionHtml) && (
+                        <details style={{ marginTop: 3 }}>
+                          <summary className="sub" style={{ cursor: "pointer" }}>Before (for undo)</summary>
+                          {d.before.seo && <div className="sub" style={{ marginTop: 2 }}>SEO: {JSON.stringify(d.before.seo)}</div>}
+                          {d.before.descriptionHtml && <div className="sub" style={{ marginTop: 2, whiteSpace: "pre-wrap", wordBreak: "break-word" }}>Desc: {d.before.descriptionHtml.slice(0, 400)}</div>}
+                        </details>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
       )}
 
       {/* Tasks */}
@@ -264,7 +351,18 @@ export default function SiteHealth() {
                           <>
                             <div className="sub" style={{ color: "#5a6068" }}>Before: {drafts[t.key].before}</div>
                             <div style={{ fontWeight: 600, marginTop: 2 }}>Proposed: {drafts[t.key].after}</div>
-                            <div className="sub" style={{ marginTop: 4, color: "#8a6d00" }}>Review only — one-click apply is coming next.</div>
+                            {applied[t.key] === true ? (
+                              <div className="sub" style={{ marginTop: 4, color: "#245c34", fontWeight: 700 }}>✓ Applied to the live store</div>
+                            ) : applied[t.key] && applied[t.key].error ? (
+                              <div className="sub" style={{ marginTop: 4, color: "#b22828" }}>Apply failed: {applied[t.key].error}</div>
+                            ) : (
+                              <div style={{ marginTop: 6, display: "flex", alignItems: "center", gap: 10 }}>
+                                <button className="btn primary" disabled={applying === t.key} onClick={() => applyFix(t.key)} title="Write this change to the live store">
+                                  {applying === t.key ? "Applying…" : "Apply this fix"}
+                                </button>
+                                <span className="sub" style={{ color: "#8a6d00" }}>Writes only this field. Logged with before/after.</span>
+                              </div>
+                            )}
                           </>
                         )}
                       </div>
