@@ -37,8 +37,9 @@ export default function SiteHealth() {
   const [drafting, setDrafting] = useState(null);
   const [applying, setApplying] = useState(null);
   const [applied, setApplied] = useState({});     // key -> true | {error}
-  const [selected, setSelected] = useState({});   // key -> true (ticked drafts for batch apply)
+  const [selected, setSelected] = useState({});   // key -> true (ticked tasks for batch draft/apply)
   const [batchApplying, setBatchApplying] = useState(false);
+  const [batchDrafting, setBatchDrafting] = useState(false);
   const [log, setLog] = useState(null);            // null = not loaded, [] = loaded
   const [logOpen, setLogOpen] = useState(false);
   const [undoing, setUndoing] = useState(null);    // log row id being undone
@@ -149,6 +150,29 @@ export default function SiteHealth() {
     setSelected((m) => { const n = { ...m }; if (n[key]) delete n[key]; else n[key] = true; return n; });
   }
 
+  function fixableOpenKeys() {
+    return tasks.filter((t) => t.status === "open" && t.fixable === "claude").map((t) => t.key);
+  }
+
+  function toggleSelectAll() {
+    const keys = fixableOpenKeys();
+    const allOn = keys.length > 0 && keys.every((k) => selected[k]);
+    if (allOn) { setSelected({}); return; }
+    const n = {}; for (const k of keys) n[k] = true; setSelected(n);
+  }
+
+  async function draftSelected() {
+    const keys = fixableOpenKeys().filter((k) => selected[k] && (!drafts[k] || drafts[k].error));
+    if (keys.length === 0) return;
+    setBatchDrafting(true);
+    try {
+      const res = await jsonFetch("/site/fix/prepare", { method: "POST", body: JSON.stringify({ keys }) });
+      const d = await res.json();
+      setDrafts((m) => ({ ...m, ...(d.drafts || {}) }));
+    } catch (e) { setNotice({ kind: "warn", text: "Couldn't draft the selected fixes." }); }
+    finally { setBatchDrafting(false); }
+  }
+
   async function applySelected() {
     const keys = Object.keys(selected).filter((k) => drafts[k] && !drafts[k].error && applied[k] !== true);
     if (keys.length === 0) return;
@@ -225,7 +249,12 @@ export default function SiteHealth() {
     );
   }
 
-  const selCount = Object.keys(selected).filter((k) => drafts[k] && !drafts[k].error && applied[k] !== true).length;
+  const fixableKeys = tasks.filter((t) => t.status === "open" && t.fixable === "claude").map((t) => t.key);
+  const selKeys = Object.keys(selected).filter((k) => fixableKeys.includes(k));
+  const selCount = selKeys.length;
+  const toDraftCount = selKeys.filter((k) => !drafts[k] || drafts[k].error).length;
+  const toApplyCount = selKeys.filter((k) => drafts[k] && !drafts[k].error && applied[k] !== true).length;
+  const allSelected = fixableKeys.length > 0 && fixableKeys.every((k) => selected[k]);
 
   // group tasks by problem (check_type) or by product (entity_id)
   const byProblem = groupBy === "problem";
@@ -306,14 +335,20 @@ export default function SiteHealth() {
         </details>
       )}
 
-      {/* Batch apply bar — appears when drafts are ticked */}
-      {selCount > 0 && (
-        <div className="card" style={{ padding: "10px 14px", marginBottom: 14, display: "flex", alignItems: "center", gap: 12, background: "#f6f8ff", border: "1px solid #e2e8ff", position: "sticky", top: 8, zIndex: 5 }}>
-          <b>{selCount}</b><span className="sub">draft{selCount === 1 ? "" : "s"} selected to apply</span>
+      {/* Batch bar — select all, draft all, apply all (Claude-fixable open tasks) */}
+      {fixableKeys.length > 0 && (
+        <div className="card" style={{ padding: "10px 14px", marginBottom: 14, display: "flex", alignItems: "center", flexWrap: "wrap", gap: 12, background: "#f6f8ff", border: "1px solid #e2e8ff", position: "sticky", top: 8, zIndex: 5 }}>
+          <label className="sub" style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer", fontWeight: 700, color: "#1f2430" }}>
+            <input type="checkbox" checked={allSelected} onChange={toggleSelectAll} /> Select all fixable ({fixableKeys.length})
+          </label>
+          <span className="sub">{selCount} selected</span>
           <span style={{ flex: 1 }} />
-          <button className="btn ghost" onClick={() => setSelected({})}>Clear</button>
-          <button className="btn primary" disabled={batchApplying} onClick={applySelected} title="Write all ticked drafts to the live store">
-            {batchApplying ? "Applying…" : `Apply ${selCount} selected`}
+          {selCount > 0 && <button className="btn ghost" onClick={() => setSelected({})}>Clear</button>}
+          <button className="btn ghost" disabled={batchDrafting || toDraftCount === 0} onClick={draftSelected} title="Let Claude draft all selected fixes for review">
+            {batchDrafting ? "Drafting…" : `Draft fix all (${toDraftCount})`}
+          </button>
+          <button className="btn primary" disabled={batchApplying || toApplyCount === 0} onClick={applySelected} title="Write all drafted selected fixes to the live store">
+            {batchApplying ? "Applying…" : `Apply all (${toApplyCount})`}
           </button>
         </div>
       )}
@@ -406,6 +441,9 @@ export default function SiteHealth() {
                 {items.map((t) => (
                   <div key={t.key} style={{ padding: "9px 14px", borderTop: "1px solid #f2f3f5" }}>
                     <div style={{ display: "flex", alignItems: "flex-start", gap: 10 }}>
+                      {t.status === "open" && t.fixable === "claude" && (
+                        <input type="checkbox" checked={!!selected[t.key]} onChange={() => toggleSelect(t.key)} style={{ marginTop: 4 }} title="Select for Draft all / Apply all" />
+                      )}
                       <div style={{ flex: 1, minWidth: 0 }}>
                         {byProblem
                           ? <a href={t.entity_url} target="_blank" rel="noreferrer" style={{ fontWeight: 600 }}>{t.entity_title || t.entity_id}</a>
@@ -438,9 +476,6 @@ export default function SiteHealth() {
                                 <button className="btn primary" disabled={applying === t.key} onClick={() => applyFix(t.key)} title="Write this change to the live store">
                                   {applying === t.key ? "Applying…" : "Apply this fix"}
                                 </button>
-                                <label className="sub" style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer" }} title="Tick several, then Apply selected together">
-                                  <input type="checkbox" checked={!!selected[t.key]} onChange={() => toggleSelect(t.key)} /> Select for batch
-                                </label>
                                 <span className="sub" style={{ color: "#8a6d00" }}>Writes only this field. Logged with before/after.</span>
                               </div>
                             )}
