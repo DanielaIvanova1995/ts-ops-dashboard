@@ -118,13 +118,20 @@ def apply(items: list) -> dict:
                 sdb.site_task_set_status(key, "fixed")
                 results[key] = {"ok": True}
         except Exception as e:  # noqa: BLE001
+            msg = str(e)
+            if "write_products" in msg or "Access denied" in msg:
+                msg = ("Shopify hasn't granted this app permission to edit products "
+                       "(needs the 'write_products' scope). Add it to the app in your Shopify "
+                       "admin and reinstall, then try again. Check /diag → shopify.")
+            else:
+                msg = msg[:200]
             # LOG the failure too
-            detail = {"t": f"{title}: FAILED — {str(e)[:160]}", "status": "failed",
-                      "attempted": types, "error": str(e)[:200]}
+            detail = {"t": f"{title}: FAILED — {msg[:160]}", "status": "failed",
+                      "attempted": types, "error": msg}
             try:
                 sdb.audit("Claude (Site Health)", "product_fix_failed", json.dumps(detail)[:1500], str(pid))
             except Exception:  # noqa: BLE001
                 pass
             for key, _ct in g["items"]:
-                results[key] = {"ok": False, "error": str(e)[:200]}
+                results[key] = {"ok": False, "error": msg}
     return results

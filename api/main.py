@@ -432,6 +432,19 @@ def diag(sweep: int = 0):
                 out["invoice_import_log_error"] = str(e)[:140]
     except Exception as e:  # noqa: BLE001
         out["jobs_error"] = str(e)[:140]
+    # Shopify app identity + scopes (no secrets) — the definitive check of what the live token can do.
+    # Site Health "Apply" writes products, so confirm write_products is actually granted here.
+    try:
+        sc = ds.shopify_token_scopes()
+        scopes = sc.get("scopes") or []
+        out["shopify"] = {
+            "app": sc.get("app"),
+            "can_read_products": any(s in scopes for s in ("read_products", "write_products")),
+            "can_write_products": "write_products" in scopes,
+            "scopes": sorted(scopes),
+        }
+    except Exception as e:  # noqa: BLE001
+        out["shopify_error"] = str(e)[:160]
     return out
 
 
