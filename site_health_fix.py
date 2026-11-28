@@ -51,6 +51,23 @@ def _claude(prompt: str, max_tokens: int = 700) -> str:
     return "".join(b.get("text", "") for b in j.get("content", []) if b.get("type") == "text")
 
 
+STORE_SUFFIX = " | Trade Superstore"
+
+
+def _with_store_suffix(t: str, limit: int = 70) -> str:
+    """Append ' | Trade Superstore' to an SEO title when it fits, cleanly (never truncated mid-suffix).
+    The product's brand/range is already in the title text, so this just adds the store name after it."""
+    core = (t or "").strip()[:limit]
+    if "trade superstore" in core.lower():
+        return core  # model already included it
+    if len(core) + len(STORE_SUFFIX) <= limit:
+        return core + STORE_SUFFIX
+    room = limit - len(STORE_SUFFIX)
+    if room >= 25:
+        return core[:room].rstrip(" |-–—:") + STORE_SUFFIX
+    return core  # too tight for a clean suffix — leave the product title as-is
+
+
 def _strip_supplier(text: str, vendor: str, title: str) -> str:
     """Remove the supplier/merchant name from customer-facing copy. A name is kept ONLY when it
     already appears in the product title (i.e. it's being used as the product's brand/range, e.g.
@@ -75,7 +92,9 @@ def _text_prompt(product: dict, need: list) -> str:
     cur = sh._plain(product.get("descriptionHtml"))[:600]
     want = []
     if "missing_seo_title" in need:
-        want.append('"seo_title": a 55-60 character SEO page title (include the product + a key term; no quotes)')
+        want.append('"seo_title": ~45-55 characters. Start from the product brand/range + product name '
+                    '(the brand is in the product title above) and add ONE key term or the category. '
+                    'Do NOT add the store name — that is appended automatically. No quotes.')
     if "missing_seo_desc" in need:
         want.append('"seo_description": a 150-160 character meta description (benefit + what it is; no quotes)')
     if "short_description" in need:
@@ -121,7 +140,7 @@ def draft_for_product(product: dict, check_types: list) -> dict:
         data = json.loads(m.group(0)) if m else {}
         seo = product.get("seo") or {}
         if "missing_seo_title" in need and data.get("seo_title"):
-            val = _strip_supplier(str(data["seo_title"]).strip(), vendor, title)[:70]
+            val = _with_store_suffix(_strip_supplier(str(data["seo_title"]).strip(), vendor, title))
             out["missing_seo_title"] = {"seo_title": val,
                                         "before": seo.get("title") or "(none)", "after": val}
         if "missing_seo_desc" in need and data.get("seo_description"):

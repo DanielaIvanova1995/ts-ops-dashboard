@@ -10,7 +10,7 @@ const CHECK_LABEL = {
   few_images: "Too few images",
   missing_alt: "Images missing alt text",
   short_description: "Thin / missing description",
-  missing_seo_title: "Missing SEO title",
+  missing_seo_title: "SEO title not optimised",
   missing_seo_desc: "Missing SEO description",
   no_collection: "Not in any collection",
   zero_price: "£0 / missing price",

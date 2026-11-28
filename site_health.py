@@ -184,7 +184,8 @@ def check_product(p: dict, cfg: dict | None = None, costs: dict | None = None) -
     # SEO
     seo = p.get("seo") or {}
     if not (seo.get("title") or "").strip():
-        add("missing_seo_title", "No SEO page title set.", "Add an SEO title (~50-60 chars).")
+        add("missing_seo_title", "No custom SEO title — the page currently uses the product name.",
+            "Add a keyword-rich SEO title (brand + product + key term).")
     if not (seo.get("description") or "").strip():
         add("missing_seo_desc", "No SEO meta description set.",
             "Add an SEO meta description (~140-160 chars).")
@@ -230,7 +231,7 @@ _TITLES = {
     "few_images": "Too few images",
     "missing_alt": "Images missing alt text",
     "short_description": "Thin / missing description",
-    "missing_seo_title": "Missing SEO title",
+    "missing_seo_title": "SEO title not optimised",
     "missing_seo_desc": "Missing SEO description",
     "no_collection": "Not in any collection",
     "zero_price": "£0 / missing price",
