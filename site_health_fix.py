@@ -51,6 +51,23 @@ def _claude(prompt: str, max_tokens: int = 700) -> str:
     return "".join(b.get("text", "") for b in j.get("content", []) if b.get("type") == "text")
 
 
+def _strip_supplier(text: str, vendor: str, title: str) -> str:
+    """Remove the supplier/merchant name from customer-facing copy. A name is kept ONLY when it
+    already appears in the product title (i.e. it's being used as the product's brand/range, e.g.
+    'Velux'). Otherwise it's a supplier (e.g. 'Eurocell', 'GAP', 'Travis Perkins') and is stripped —
+    the real brand stays because it lives in the title."""
+    if not text or not vendor:
+        return text
+    if vendor.strip().lower() in (title or "").lower():
+        return text  # legitimately part of the product name → it's the brand, keep it
+    v = re.escape(vendor.strip())
+    t = re.sub(r"\s*[|\-–—:]\s*" + v + r"\s*$", "", text, flags=re.I)          # trailing "| Eurocell"
+    t = re.sub(r"\s*\b(?:by|from)\s+" + v + r"\b", "", t, flags=re.I)            # "by Eurocell"
+    t = re.sub(r"\b" + v + r"\b", "", t, flags=re.I)                             # any stray mention
+    t = re.sub(r"\s{2,}", " ", t)
+    return t.strip(" |-–—:")
+
+
 def _text_prompt(product: dict, need: list) -> str:
     title = product.get("title") or ""
     vendor = product.get("vendor") or ""
@@ -63,14 +80,22 @@ def _text_prompt(product: dict, need: list) -> str:
         want.append('"seo_description": a 150-160 character meta description (benefit + what it is; no quotes)')
     if "short_description" in need:
         want.append('"description_html": 2-3 short HTML <p> paragraphs describing the product (features/uses), no headings, no made-up specs')
+    if vendor:
+        vrule = (f'"{vendor}" is our supplier/merchant, NOT the product brand. Do NOT put "{vendor}" '
+                 "in any copy unless that exact word already appears in the product title above. Use "
+                 "the brand or range name from the product title itself (e.g. the gutter/door range), "
+                 "never the supplier.")
+    else:
+        vrule = ("Do NOT add any merchant, supplier or distributor name. Use only the brand or range "
+                 "name that appears in the product title itself.")
     return (
         "You write product copy for Trade Superstore Online, a UK building-supplies retailer. "
         "Using ONLY the facts below, write accurate, on-brand copy. Do NOT invent sizes, materials, "
         "specifications, certifications or claims that aren't given.\n\n"
         f"Product title: {title}\n"
-        f"Brand/vendor: {vendor}\n"
         f"Type: {ptype}\n"
         f"Existing description (may be empty): {cur}\n\n"
+        f"Brand rule: {vrule}\n\n"
         "Reply with ONLY a JSON object containing exactly these keys:\n{ "
         + ", ".join(want) + " }"
     )
@@ -90,22 +115,24 @@ def draft_for_product(product: dict, check_types: list) -> dict:
 
     need = [c for c in check_types if c in ("missing_seo_title", "missing_seo_desc", "short_description")]
     if need:
+        vendor = product.get("vendor") or ""
         txt = _claude(_text_prompt(product, need))
         m = re.search(r"\{.*\}", txt, re.S)
         data = json.loads(m.group(0)) if m else {}
         seo = product.get("seo") or {}
         if "missing_seo_title" in need and data.get("seo_title"):
-            out["missing_seo_title"] = {"seo_title": str(data["seo_title"]).strip()[:70],
-                                        "before": seo.get("title") or "(none)",
-                                        "after": str(data["seo_title"]).strip()[:70]}
+            val = _strip_supplier(str(data["seo_title"]).strip(), vendor, title)[:70]
+            out["missing_seo_title"] = {"seo_title": val,
+                                        "before": seo.get("title") or "(none)", "after": val}
         if "missing_seo_desc" in need and data.get("seo_description"):
-            out["missing_seo_desc"] = {"seo_description": str(data["seo_description"]).strip()[:320],
-                                       "before": seo.get("description") or "(none)",
-                                       "after": str(data["seo_description"]).strip()[:320]}
+            val = _strip_supplier(str(data["seo_description"]).strip(), vendor, title)[:320]
+            out["missing_seo_desc"] = {"seo_description": val,
+                                       "before": seo.get("description") or "(none)", "after": val}
         if "short_description" in need and data.get("description_html"):
-            out["short_description"] = {"description_html": str(data["description_html"]).strip(),
+            val = _strip_supplier(str(data["description_html"]).strip(), vendor, title)
+            out["short_description"] = {"description_html": val,
                                         "before": (sh._plain(product.get("descriptionHtml"))[:160] or "(empty)"),
-                                        "after": sh._plain(str(data["description_html"]))[:220]}
+                                        "after": sh._plain(val)[:220]}
     return out
 
 
