@@ -33,6 +33,8 @@ export default function SiteHealth() {
   const [scan, setScan] = useState(null);
   const [loading, setLoading] = useState(false);
   const [notice, setNotice] = useState(null);
+  const [drafts, setDrafts] = useState({});
+  const [drafting, setDrafting] = useState(null);
 
   useEffect(() => {
     let k = null;
@@ -103,6 +105,16 @@ export default function SiteHealth() {
       const d = await res.json(); setCfg(d.config);
       setNotice({ kind: "ok", text: "Saved." }); setTimeout(() => setNotice(null), 1500);
     } catch (e) { setNotice({ kind: "warn", text: "Couldn't save settings." }); }
+  }
+
+  async function prepareFix(key) {
+    setDrafting(key);
+    try {
+      const res = await jsonFetch("/site/fix/prepare", { method: "POST", body: JSON.stringify({ keys: [key] }) });
+      const d = await res.json();
+      setDrafts((m) => ({ ...m, ...(d.drafts || {}) }));
+    } catch (e) { setNotice({ kind: "warn", text: "Couldn't draft the fix." }); }
+    finally { setDrafting(null); }
   }
 
   if (needKey) {
@@ -227,16 +239,36 @@ export default function SiteHealth() {
                   <span className="sub">expand ▾</span>
                 </summary>
                 {items.map((t) => (
-                  <div key={t.key} style={{ display: "flex", alignItems: "flex-start", gap: 10, padding: "9px 14px", borderTop: "1px solid #f2f3f5" }}>
-                    <div style={{ flex: 1, minWidth: 0 }}>
-                      {byProblem
-                        ? <a href={t.entity_url} target="_blank" rel="noreferrer" style={{ fontWeight: 600 }}>{t.entity_title || t.entity_id}</a>
-                        : <span style={{ fontWeight: 600, color: SEV[t.severity] || "#5a6068" }}>{CHECK_LABEL[t.check_type] || t.check_type}</span>}
-                      <div className="sub" style={{ marginTop: 1 }}>{t.detail}</div>
-                      {t.fix && <div className="sub" style={{ marginTop: 1, color: "#5a6068" }}>Fix: {t.fix}</div>}
+                  <div key={t.key} style={{ padding: "9px 14px", borderTop: "1px solid #f2f3f5" }}>
+                    <div style={{ display: "flex", alignItems: "flex-start", gap: 10 }}>
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        {byProblem
+                          ? <a href={t.entity_url} target="_blank" rel="noreferrer" style={{ fontWeight: 600 }}>{t.entity_title || t.entity_id}</a>
+                          : <span style={{ fontWeight: 600, color: SEV[t.severity] || "#5a6068" }}>{CHECK_LABEL[t.check_type] || t.check_type}</span>}
+                        <div className="sub" style={{ marginTop: 1 }}>{t.detail}</div>
+                        {t.fix && <div className="sub" style={{ marginTop: 1, color: "#5a6068" }}>Fix: {t.fix}</div>}
+                      </div>
+                      {t.status === "open" && t.fixable === "claude" && (
+                        <button className="btn ghost" disabled={drafting === t.key} onClick={() => prepareFix(t.key)} title="Let Claude draft this fix for review">
+                          {drafting === t.key ? "Drafting…" : "Draft fix"}
+                        </button>
+                      )}
+                      {t.status === "open" && <button className="btn ghost" onClick={() => setTaskStatus(t.key, "dismissed")} title="Hide this task">Dismiss</button>}
+                      {t.status === "dismissed" && <button className="btn ghost" onClick={() => setTaskStatus(t.key, "open")}>Reopen</button>}
                     </div>
-                    {t.status === "open" && <button className="btn ghost" onClick={() => setTaskStatus(t.key, "dismissed")} title="Hide this task">Dismiss</button>}
-                    {t.status === "dismissed" && <button className="btn ghost" onClick={() => setTaskStatus(t.key, "open")}>Reopen</button>}
+                    {drafts[t.key] && (
+                      <div style={{ marginTop: 6, padding: "8px 10px", background: "#f6f8ff", border: "1px solid #e2e8ff", borderRadius: 6 }}>
+                        {drafts[t.key].error ? (
+                          <span className="sub" style={{ color: "#b22828" }}>Couldn&apos;t draft: {drafts[t.key].error}</span>
+                        ) : (
+                          <>
+                            <div className="sub" style={{ color: "#5a6068" }}>Before: {drafts[t.key].before}</div>
+                            <div style={{ fontWeight: 600, marginTop: 2 }}>Proposed: {drafts[t.key].after}</div>
+                            <div className="sub" style={{ marginTop: 4, color: "#8a6d00" }}>Review only — one-click apply is coming next.</div>
+                          </>
+                        )}
+                      </div>
+                    )}
                   </div>
                 ))}
               </details>

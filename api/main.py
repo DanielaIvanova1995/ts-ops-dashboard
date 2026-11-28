@@ -6020,6 +6020,21 @@ def site_task_status(body: SiteTaskStatusIn):
     return {"ok": sdb.site_task_set_status(body.key, body.status)}
 
 
+class SiteFixIn(BaseModel):
+    keys: list[str]
+
+
+@app.post("/site/fix/prepare", dependencies=[Depends(require_key)])
+def site_fix_prepare(body: SiteFixIn):
+    """DRAFT fixes for a batch of 'Claude can fix' product tasks (alt/SEO/description). Read-only —
+    never writes to Shopify. Returns {key: draft}. Applying is a separate approved step."""
+    import site_health_fix as fx
+    try:
+        return {"ok": True, "drafts": fx.prepare(body.keys or [])}
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(status_code=502, detail=f"Couldn't draft fixes: {str(e)[:200]}")
+
+
 # ---- Quotes: Cedral cladding take-off → priced quote (all-AJW) ---------------------------------
 class CedralQuoteIn(BaseModel):
     system: str = "Lap"                 # "Lap" or "Click"
