@@ -764,3 +764,95 @@ def audit(actor: str, action: str, detail: str = "", ref: str = "") -> bool:
         return True
     except Exception:  # noqa: BLE001
         return False
+
+
+# ---- Site Health tasks (Phase 1: product checks → deduped, auto-closing tasks) --------------
+# One row per (kind, entity, check_type) = `key`. Re-running a scan REOPENS a fixed issue that's
+# back, auto-CLOSES an open issue that's gone, and LEAVES a dismissed issue dismissed. first_seen is
+# a DB default (set once on insert, never overwritten) so it survives re-sync. Schema: docs/SITE_HEALTH.md.
+def site_task_sync(kind: str, entity_id: str, entity_title: str, entity_url: str,
+                   findings: list) -> tuple:
+    """Reconcile one entity's current findings against its stored tasks. Returns (opened, closed).
+    - each current finding → upsert an OPEN task (unless it's already dismissed — then just touch it);
+    - any OPEN task for this entity whose check_type is NO LONGER failing → marked 'fixed'."""
+    if not configured():
+        return (0, 0)
+    try:
+        now = _now()
+        cur_types = {f["check_type"] for f in (findings or [])}
+        # existing tasks for this entity (to respect 'dismissed')
+        ex = (_client().table("site_tasks").select("key,check_type,status")
+              .eq("kind", kind).eq("entity_id", str(entity_id)).execute())
+        by_type = {row["check_type"]: row for row in (ex.data or [])}
+        opened = 0
+        for f in (findings or []):
+            key = f"{kind}:{entity_id}:{f['check_type']}"
+            prev = by_type.get(f["check_type"])
+            if prev and prev.get("status") == "dismissed":
+                _client().table("site_tasks").update({"last_seen": now}).eq("key", key).execute()
+                continue
+            _client().table("site_tasks").upsert({
+                "key": key, "kind": kind, "entity_id": str(entity_id),
+                "entity_title": (entity_title or "")[:300], "entity_url": entity_url,
+                "check_type": f["check_type"], "severity": f.get("severity"),
+                "fixable": f.get("fixable"), "title": f.get("title"),
+                "detail": (f.get("detail") or "")[:1000], "fix": (f.get("fix") or "")[:500],
+                "status": "open", "last_seen": now, "resolved_at": None}).execute()
+            opened += 1
+        stale = [row["key"] for row in (ex.data or [])
+                 if row.get("status") == "open" and row["check_type"] not in cur_types]
+        if stale:
+            _client().table("site_tasks").update({"status": "fixed", "resolved_at": now}) \
+                .in_("key", stale).execute()
+        return (opened, len(stale))
+    except Exception:  # noqa: BLE001
+        return (0, 0)
+
+
+def site_tasks_list(kind: str | None = None, status: str = "open",
+                    fixable: str | None = None, limit: int = 2000) -> list:
+    """Site Health tasks (newest-first by last_seen). status=None for all statuses."""
+    if not configured():
+        return []
+    try:
+        q = (_client().table("site_tasks")
+             .select("key,kind,entity_id,entity_title,entity_url,check_type,severity,fixable,"
+                     "title,detail,fix,status,first_seen,last_seen,resolved_at")
+             .order("last_seen", desc=True).limit(limit))
+        if kind:
+            q = q.eq("kind", kind)
+        if status:
+            q = q.eq("status", status)
+        if fixable:
+            q = q.eq("fixable", fixable)
+        return q.execute().data or []
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def site_task_set_status(key: str, status: str) -> bool:
+    """Set a task's status ('open'|'dismissed'|'approved'|'fixed'). Used by the hub (dismiss/approve)."""
+    if not configured() or not key:
+        return False
+    try:
+        patch = {"status": status}
+        if status in ("fixed", "dismissed"):
+            patch["resolved_at"] = _now()
+        _client().table("site_tasks").update(patch).eq("key", key).execute()
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def site_tasks_summary(kind: str | None = None) -> dict:
+    """Counts for the Site Health badges: {open, high, claude_fixable, by_check:{...}} over open tasks."""
+    rows = site_tasks_list(kind=kind, status="open", limit=5000)
+    by_check: dict = {}
+    high = claude = 0
+    for r in rows:
+        by_check[r["check_type"]] = by_check.get(r["check_type"], 0) + 1
+        if r.get("severity") == "high":
+            high += 1
+        if r.get("fixable") == "claude":
+            claude += 1
+    return {"open": len(rows), "high": high, "claude_fixable": claude, "by_check": by_check}
