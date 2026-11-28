@@ -29,6 +29,7 @@ export default function SiteHealth() {
   const [summary, setSummary] = useState(null);
   const [statusFilter, setStatusFilter] = useState("open");
   const [fixableFilter, setFixableFilter] = useState("");
+  const [groupBy, setGroupBy] = useState("problem");   // "problem" | "product"
   const [scan, setScan] = useState(null);
   const [loading, setLoading] = useState(false);
   const [notice, setNotice] = useState(null);
@@ -120,9 +121,10 @@ export default function SiteHealth() {
     );
   }
 
-  // group open tasks by check type
+  // group tasks by problem (check_type) or by product (entity_id)
+  const byProblem = groupBy === "problem";
   const groups = {};
-  for (const t of tasks) { (groups[t.check_type] = groups[t.check_type] || []).push(t); }
+  for (const t of tasks) { const g = byProblem ? t.check_type : t.entity_id; (groups[g] = groups[g] || []).push(t); }
   const order = Object.keys(groups).sort((a, b) => groups[b].length - groups[a].length);
 
   return (
@@ -165,6 +167,10 @@ export default function SiteHealth() {
             <option value="claude">Claude can fix</option>
             <option value="human">Needs a human</option>
           </select>
+          <select className="filter" value={groupBy} onChange={(e) => setGroupBy(e.target.value)} title="How to group">
+            <option value="problem">Group: by problem</option>
+            <option value="product">Group: by product</option>
+          </select>
           <button className="btn ghost" onClick={loadTasks}>Refresh</button>
         </div>
         {summary && (
@@ -198,27 +204,44 @@ export default function SiteHealth() {
         : tasks.length === 0 ? (
           <div className="card"><div className="state">No {statusFilter || ""} tasks. {statusFilter === "open" ? "Run a scan to check your products." : ""}</div></div>
         ) : (
-          order.map((ct) => (
-            <div key={ct} className="card" style={{ padding: 0, marginBottom: 12, overflow: "hidden" }}>
-              <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "10px 14px", background: "#f7f8fa", borderBottom: "1px solid #eceef1" }}>
-                <b>{CHECK_LABEL[ct] || ct}</b>
-                <span className="sub">{groups[ct].length}</span>
-                {groups[ct][0] && <span className="sub" style={{ color: SEV[groups[ct][0].severity] || "#5a6068" }}>{groups[ct][0].severity}</span>}
-                {groups[ct][0] && groups[ct][0].fixable === "claude" && <span className="sub" style={{ color: "#245c34" }}>· Claude can fix</span>}
-              </div>
-              {groups[ct].map((t) => (
-                <div key={t.key} style={{ display: "flex", alignItems: "flex-start", gap: 10, padding: "9px 14px", borderBottom: "1px solid #f2f3f5" }}>
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <a href={t.entity_url} target="_blank" rel="noreferrer" style={{ fontWeight: 600 }}>{t.entity_title || t.entity_id}</a>
-                    <div className="sub" style={{ marginTop: 1 }}>{t.detail}</div>
-                    {t.fix && <div className="sub" style={{ marginTop: 1, color: "#5a6068" }}>Fix: {t.fix}</div>}
+          order.map((gk) => {
+            const items = groups[gk];
+            const head = items[0];
+            return (
+              <details key={gk} className="card" style={{ padding: 0, marginBottom: 10, overflow: "hidden" }}>
+                <summary style={{ display: "flex", alignItems: "center", gap: 10, padding: "10px 14px", background: "#f7f8fa", cursor: "pointer" }}>
+                  {byProblem ? (
+                    <>
+                      <b>{CHECK_LABEL[gk] || gk}</b>
+                      <span className="sub">{items.length} product{items.length === 1 ? "" : "s"}</span>
+                      <span className="sub" style={{ color: SEV[head.severity] || "#5a6068" }}>{head.severity}</span>
+                      {head.fixable === "claude" && <span className="sub" style={{ color: "#245c34" }}>· Claude can fix</span>}
+                    </>
+                  ) : (
+                    <>
+                      <b style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: "60%" }}>{head.entity_title || gk}</b>
+                      <span className="sub">{items.length} issue{items.length === 1 ? "" : "s"}</span>
+                    </>
+                  )}
+                  <span style={{ flex: 1 }} />
+                  <span className="sub">expand ▾</span>
+                </summary>
+                {items.map((t) => (
+                  <div key={t.key} style={{ display: "flex", alignItems: "flex-start", gap: 10, padding: "9px 14px", borderTop: "1px solid #f2f3f5" }}>
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      {byProblem
+                        ? <a href={t.entity_url} target="_blank" rel="noreferrer" style={{ fontWeight: 600 }}>{t.entity_title || t.entity_id}</a>
+                        : <span style={{ fontWeight: 600, color: SEV[t.severity] || "#5a6068" }}>{CHECK_LABEL[t.check_type] || t.check_type}</span>}
+                      <div className="sub" style={{ marginTop: 1 }}>{t.detail}</div>
+                      {t.fix && <div className="sub" style={{ marginTop: 1, color: "#5a6068" }}>Fix: {t.fix}</div>}
+                    </div>
+                    {t.status === "open" && <button className="btn ghost" onClick={() => setTaskStatus(t.key, "dismissed")} title="Hide this task">Dismiss</button>}
+                    {t.status === "dismissed" && <button className="btn ghost" onClick={() => setTaskStatus(t.key, "open")}>Reopen</button>}
                   </div>
-                  {t.status === "open" && <button className="btn ghost" onClick={() => setTaskStatus(t.key, "dismissed")} title="Hide this task">Dismiss</button>}
-                  {t.status === "dismissed" && <button className="btn ghost" onClick={() => setTaskStatus(t.key, "open")}>Reopen</button>}
-                </div>
-              ))}
-            </div>
-          ))
+                ))}
+              </details>
+            );
+          })
         )}
     </div>
   );
