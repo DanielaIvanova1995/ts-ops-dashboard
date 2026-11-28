@@ -16,6 +16,8 @@ const CHECK_LABEL = {
   zero_price: "£0 / missing price",
   sell_below_cost: "Selling below cost",
   low_margin: "Low margin",
+  order_below_cost: "Order sold below cost",
+  order_low_margin: "Order below target margin",
 };
 const SEV = { high: "#b22828", medium: "#c97e2a", low: "#5a6068" };
 
@@ -25,6 +27,7 @@ export default function SiteHealth() {
   const [keyInput, setKeyInput] = useState("");
 
   const [cfg, setCfg] = useState(null);
+  const [view, setView] = useState("product");   // "product" | "order"
   const [tasks, setTasks] = useState([]);
   const [summary, setSummary] = useState(null);
   const [statusFilter, setStatusFilter] = useState("open");
@@ -64,13 +67,13 @@ export default function SiteHealth() {
     if (!accessKey) return;
     setLoading(true);
     try {
-      const qs = new URLSearchParams({ kind: "product", status: statusFilter || "" });
+      const qs = new URLSearchParams({ kind: view, status: statusFilter || "" });
       if (fixableFilter) qs.set("fixable", fixableFilter);
       const res = await jsonFetch(`/site/tasks?${qs.toString()}`);
       const d = await res.json();
       setTasks(d.tasks || []); setSummary(d.summary || null);
     } catch (e) { /* 401 handled in jsonFetch */ } finally { setLoading(false); }
-  }, [accessKey, statusFilter, fixableFilter, jsonFetch]);
+  }, [accessKey, view, statusFilter, fixableFilter, jsonFetch]);
 
   useEffect(() => {
     if (!accessKey) return;
@@ -86,13 +89,15 @@ export default function SiteHealth() {
   }
 
   async function runScan(limit) {
+    const scanPath = view === "order" ? "/site/orders/scan" : "/site/scan";
+    const statusPath = view === "order" ? "/site/orders/scan-status" : "/site/scan-status";
     try {
-      const res = await jsonFetch(`/site/scan${limit ? `?limit=${limit}` : ""}`, { method: "POST" });
+      const res = await jsonFetch(`${scanPath}${limit ? `?limit=${limit}` : ""}`, { method: "POST" });
       await res.json();
       setScan({ pending: true, flagged: 0, opened: 0, closed: 0 });
       const t = setInterval(async () => {
         try {
-          const r = await jsonFetch("/site/scan-status");
+          const r = await jsonFetch(statusPath);
           const d = await r.json();
           setScan(d);
           if (!d.pending) { clearInterval(t); loadTasks(); }
@@ -268,14 +273,23 @@ export default function SiteHealth() {
     <div className="wrap">
       <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 6 }}>
         <h1 style={{ margin: 0 }}>Site Health</h1>
-        <span className="sub">Products</span>
+        <div style={{ display: "flex", gap: 6 }}>
+          {[["product", "Products"], ["order", "Orders"]].map(([v, lbl]) => (
+            <button key={v} className={`btn ${view === v ? "primary" : "ghost"}`} style={{ padding: "4px 12px" }}
+              onClick={() => { if (view !== v) { setView(v); setScan(null); setSelected({}); } }}>{lbl}</button>
+          ))}
+        </div>
         {cfg && (
           <span className="pill" style={{ marginLeft: "auto", background: cfg.enabled ? "#e7f6ec" : "#f1f1f3", color: cfg.enabled ? "#245c34" : "#5a6068", padding: "3px 10px", borderRadius: 999, fontSize: 12, fontWeight: 700 }}>
             {cfg.enabled ? "LIVE" : "OFF — dormant"}
           </span>
         )}
       </div>
-      <p className="sub" style={{ marginTop: 0 }}>Checks your products for problems and lists them as tasks. Nothing changes the live site — it only reports.</p>
+      <p className="sub" style={{ marginTop: 0 }}>
+        {view === "order"
+          ? "Checks recent paid orders for sales below cost or under target margin — after discounts. Review only; nothing changes the store."
+          : "Checks your products for problems and lists them as tasks. Nothing changes the live site — it only reports."}
+      </p>
 
       {notice && <div className={`route-msg ${notice.kind === "ok" ? "ok" : "warn"}`} style={{ marginBottom: 10 }}>{notice.text}</div>}
 
@@ -285,11 +299,11 @@ export default function SiteHealth() {
           <button className="btn primary" disabled={scan && scan.pending} onClick={() => runScan()}>
             {scan && scan.pending ? "Scanning…" : "Run a scan"}
           </button>
-          <button className="btn ghost" disabled={scan && scan.pending} onClick={() => runScan(100)} title="Quick scan of the first 100 products">Quick scan (100)</button>
+          <button className="btn ghost" disabled={scan && scan.pending} onClick={() => runScan(100)} title={`Quick scan of the most recent 100 ${view === "order" ? "orders" : "products"}`}>Quick scan (100)</button>
           {scan && (
             <span className="sub">
-              {scan.pending ? "Checking products… " : scan.ok === false ? `Scan error: ${scan.error || ""}` : "Last scan: "}
-              {typeof scan.flagged === "number" && <> {scan.flagged} product(s) with issues · {scan.opened || 0} task(s) {scan.closed ? `· ${scan.closed} auto-closed` : ""}</>}
+              {scan.pending ? `Checking ${view === "order" ? "orders" : "products"}… ` : scan.ok === false ? `Scan error: ${scan.error || ""}` : "Last scan: "}
+              {typeof scan.flagged === "number" && <> {scan.flagged} {view === "order" ? "order(s)" : "product(s)"} with issues · {scan.opened || 0} task(s) {scan.closed ? `· ${scan.closed} auto-closed` : ""}</>}
             </span>
           )}
           <span style={{ flex: 1 }} />
@@ -306,7 +320,7 @@ export default function SiteHealth() {
           </select>
           <select className="filter" value={groupBy} onChange={(e) => setGroupBy(e.target.value)} title="How to group">
             <option value="problem">Group: by problem</option>
-            <option value="product">Group: by product</option>
+            <option value="product">Group: by {view === "order" ? "order" : "product"}</option>
           </select>
           <button className="btn ghost" onClick={loadTasks}>Refresh</button>
           <button className="btn ghost" onClick={toggleLog} title="What Claude has actually changed (and what failed)">{logOpen ? "Hide changes log" : "Changes log"}</button>
@@ -333,6 +347,8 @@ export default function SiteHealth() {
               <input type="number" className="numin" defaultValue={cfg.min_images} onBlur={(e) => saveCfg({ min_images: Number(e.target.value) })} /></span>
             <span className="inv-set"><span className="sub">Min description chars</span>
               <input type="number" className="numin" defaultValue={cfg.min_desc_chars} onBlur={(e) => saveCfg({ min_desc_chars: Number(e.target.value) })} /></span>
+            <span className="inv-set"><span className="sub">Order lookback (days)</span>
+              <input type="number" className="numin" defaultValue={cfg.order_days} onBlur={(e) => saveCfg({ order_days: Number(e.target.value) })} /></span>
           </div>
         </details>
       )}
@@ -413,7 +429,7 @@ export default function SiteHealth() {
       {/* Tasks */}
       {loading ? <div className="card"><div className="state">Loading tasks…</div></div>
         : tasks.length === 0 ? (
-          <div className="card"><div className="state">No {statusFilter || ""} tasks. {statusFilter === "open" ? "Run a scan to check your products." : ""}</div></div>
+          <div className="card"><div className="state">No {statusFilter || ""} tasks. {statusFilter === "open" ? `Run a scan to check your ${view === "order" ? "recent orders" : "products"}.` : ""}</div></div>
         ) : (
           order.map((gk) => {
             const items = groups[gk];

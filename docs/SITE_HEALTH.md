@@ -52,9 +52,20 @@ create index if not exists site_tasks_kind_status on site_tasks (kind, status);
 create index if not exists site_tasks_entity on site_tasks (entity_id);
 ```
 
+## Phase 2 — order checks (below cost / low margin)
+The **Orders** tab checks recent paid orders for sales **below cost or under target margin — after
+discounts** (what product-level checks miss, since a discount code is applied at the order). Net uses
+the order's `currentSubtotalPriceSet` (line items minus discounts and returns, ex-VAT, excludes
+shipping); cost uses the same `pricing_lookup.json` cheapest cost as Phase 1 (SKU match is tolerant of
+the Shopify `TSO` prefix). It only flags when it has cost data for the order's lines, so missing prices
+never cause a false "below cost". These are **review** (human) tasks — the fix is to check the product
+price / discount, not an automated write. Lookback window = `order_days` (default 30) in settings.
+
 ## How it's wired (for maintenance)
-- `site_health.py` — the check engine: `scan(limit)` fetches products from the Shopify Admin API
-  and runs the rule checks; `check_product(p)` is the per-product logic.
+- `site_health.py` — the product check engine: `scan(limit)` fetches products from the Shopify Admin
+  API and runs the rule checks; `check_product(p)` is the per-product logic.
+- `site_health_orders.py` — the order check engine: `scan_orders(days, limit)` fetches recent paid
+  orders; `check_order(o)` is the per-order below-cost / low-margin logic.
 - `supabase_db.py` — `site_task_sync(...)` reconciles one entity's findings into tasks (open / close /
   leave-dismissed); `site_tasks_list`, `site_task_set_status`, `site_tasks_summary` for the hub.
 - API endpoints + the `products/*` webhook + the hub's **Site Health** tab are added next (still dormant).

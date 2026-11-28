@@ -5941,7 +5941,8 @@ def pricing_delivery():
 # runs even while dormant so it can be tried; webhooks/scheduling only start when enabled in the new year.
 def _site_cfg() -> dict:
     import supabase_db as sdb
-    base = {"enabled": False, "min_images": 2, "min_desc_chars": 60, "margin_min": 15.0}
+    base = {"enabled": False, "min_images": 2, "min_desc_chars": 60, "margin_min": 15.0,
+            "order_days": 30}
     try:
         saved = sdb.config_get("site_health", {}) or {}
         if isinstance(saved, dict):
@@ -5961,6 +5962,7 @@ class SiteCfgIn(BaseModel):
     min_images: int | None = None
     min_desc_chars: int | None = None
     margin_min: float | None = None
+    order_days: int | None = None
 
 
 @app.post("/site/config", dependencies=[Depends(require_key)])
@@ -6011,6 +6013,46 @@ def site_scan(limit: int | None = None):
 @app.get("/site/scan-status", dependencies=[Depends(require_key)])
 def site_scan_status():
     return _get_status("site_scan") or {"pending": False}
+
+
+@app.post("/site/orders/scan", dependencies=[Depends(require_key)])
+def site_orders_scan(limit: int | None = None, days: int | None = None):
+    """Run an ORDER scan in the BACKGROUND → sync tasks (kind='order'). Flags orders sold below cost or
+    under target margin AFTER discounts. Poll /site/orders/scan-status. Read-only on the store."""
+    import threading
+    import uuid
+    import site_health_orders as sho
+    import supabase_db as sdb
+    job = uuid.uuid4().hex[:12]
+    _save_status("site_scan_orders", {"pending": True, "job": job, "flagged": 0, "opened": 0, "closed": 0})
+    cfg = _site_cfg()
+    checks_cfg = {"margin_min": cfg.get("margin_min"),
+                  "order_days": int(days) if days else cfg.get("order_days")}
+
+    def _work():
+        flagged = opened = closed = 0
+        try:
+            for hit in sho.scan_orders(limit=limit, cfg=checks_cfg):
+                flagged += 1
+                o, c = sdb.site_task_sync("order", hit["entity_id"], hit["entity_title"],
+                                          hit["entity_url"], hit["findings"])
+                opened += o
+                closed += c
+                _save_status("site_scan_orders", {"pending": True, "job": job, "flagged": flagged,
+                                                  "opened": opened, "closed": closed})
+            _save_status("site_scan_orders", {"pending": False, "ok": True, "job": job,
+                                              "flagged": flagged, "opened": opened, "closed": closed})
+        except Exception as e:  # noqa: BLE001
+            _save_status("site_scan_orders", {"pending": False, "ok": False, "job": job,
+                                              "error": str(e)[:300], "flagged": flagged})
+
+    threading.Thread(target=_work, name="site-scan-orders", daemon=True).start()
+    return {"ok": True, "pending": True, "job": job}
+
+
+@app.get("/site/orders/scan-status", dependencies=[Depends(require_key)])
+def site_orders_scan_status():
+    return _get_status("site_scan_orders") or {"pending": False}
 
 
 @app.get("/site/tasks", dependencies=[Depends(require_key)])
