@@ -41,6 +41,7 @@ MODULES = {
     "payments": "Payments",
     "assistant": "My Assistant",
     "reviews": "Review Requests",
+    "site_health": "Site Health",
     # NB: "aftersales" is intentionally NOT a per-user module — it's open to every logged-in user
     # (a shared training reference). See module_for_path returning None for /aftersales.
 }

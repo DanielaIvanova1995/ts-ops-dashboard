@@ -5923,6 +5923,103 @@ def pricing_delivery():
     return {"rows": _delivery_catalog()}
 
 
+# ---- Site Health (website monitoring → tasks). Phase 1: product checks. DORMANT by default. -----
+# Nothing here changes the live site — it only reads the store and records tasks. The on-demand scan
+# runs even while dormant so it can be tried; webhooks/scheduling only start when enabled in the new year.
+def _site_cfg() -> dict:
+    import supabase_db as sdb
+    base = {"enabled": False, "min_images": 2, "min_desc_chars": 60, "margin_min": 15.0}
+    try:
+        saved = sdb.config_get("site_health", {}) or {}
+        if isinstance(saved, dict):
+            base.update({k: v for k, v in saved.items() if v is not None})
+    except Exception:  # noqa: BLE001
+        pass
+    return base
+
+
+@app.get("/site/config", dependencies=[Depends(require_key)])
+def site_config():
+    return {"config": _site_cfg()}
+
+
+class SiteCfgIn(BaseModel):
+    enabled: bool | None = None
+    min_images: int | None = None
+    min_desc_chars: int | None = None
+    margin_min: float | None = None
+
+
+@app.post("/site/config", dependencies=[Depends(require_key)])
+def site_config_set(body: SiteCfgIn):
+    import supabase_db as sdb
+    cur = _site_cfg()
+    for k, v in body.dict().items():
+        if v is not None:
+            cur[k] = v
+    sdb.config_set("site_health", cur)
+    return {"ok": True, "config": cur}
+
+
+@app.post("/site/scan", dependencies=[Depends(require_key)])
+def site_scan(limit: int | None = None):
+    """Run a product scan in the BACKGROUND → sync tasks. Poll /site/scan-status. Read-only on the
+    store; never changes it. Runs even while dormant so it can be tried."""
+    import threading
+    import uuid
+    import site_health
+    import supabase_db as sdb
+    job = uuid.uuid4().hex[:12]
+    _save_status("site_scan", {"pending": True, "job": job, "flagged": 0, "opened": 0, "closed": 0})
+    cfg = _site_cfg()
+    checks_cfg = {k: cfg.get(k) for k in ("min_images", "min_desc_chars", "margin_min")}
+
+    def _work():
+        flagged = opened = closed = 0
+        try:
+            for hit in site_health.scan(limit=limit, cfg=checks_cfg):
+                flagged += 1
+                o, c = sdb.site_task_sync("product", hit["entity_id"], hit["entity_title"],
+                                          hit["entity_url"], hit["findings"])
+                opened += o
+                closed += c
+                _save_status("site_scan", {"pending": True, "job": job, "flagged": flagged,
+                                           "opened": opened, "closed": closed})
+            _save_status("site_scan", {"pending": False, "ok": True, "job": job, "flagged": flagged,
+                                       "opened": opened, "closed": closed})
+        except Exception as e:  # noqa: BLE001
+            _save_status("site_scan", {"pending": False, "ok": False, "job": job,
+                                       "error": str(e)[:300], "flagged": flagged})
+
+    threading.Thread(target=_work, name="site-scan", daemon=True).start()
+    return {"ok": True, "pending": True, "job": job}
+
+
+@app.get("/site/scan-status", dependencies=[Depends(require_key)])
+def site_scan_status():
+    return _get_status("site_scan") or {"pending": False}
+
+
+@app.get("/site/tasks", dependencies=[Depends(require_key)])
+def site_tasks(kind: str = "product", status: str = "open", fixable: str | None = None):
+    import supabase_db as sdb
+    return {"tasks": sdb.site_tasks_list(kind=(kind or None), status=(status or None), fixable=fixable),
+            "summary": sdb.site_tasks_summary(kind=(kind or None))}
+
+
+class SiteTaskStatusIn(BaseModel):
+    key: str
+    status: str
+
+
+@app.post("/site/tasks/status", dependencies=[Depends(require_key)])
+def site_task_status(body: SiteTaskStatusIn):
+    import supabase_db as sdb
+    if body.status not in ("open", "dismissed", "approved", "fixed"):
+        raise HTTPException(status_code=400, detail="bad status")
+    return {"ok": sdb.site_task_set_status(body.key, body.status)}
+
+
 # ---- Quotes: Cedral cladding take-off → priced quote (all-AJW) ---------------------------------
 class CedralQuoteIn(BaseModel):
     system: str = "Lap"                 # "Lap" or "Click"

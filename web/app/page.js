@@ -14,6 +14,7 @@ const Ico = {
   quotes: (p) => (<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" {...p}><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z" /><circle cx="7" cy="7" r="1.2" fill="currentColor" stroke="none" /></svg>),
   triage: (p) => (<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" {...p}><path d="M22 12h-6l-2 3h-4l-2-3H2" /><path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z" /></svg>),
   pricing: (p) => (<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" {...p}><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z" /><circle cx="7" cy="7" r="1.6" /><path d="M11 9l4 4M9 11l4 4" /></svg>),
+  health: (p) => (<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" {...p}><path d="M22 12h-4l-3 7-6-14-3 7H2" /></svg>),
 };
 
 const LIVE = [
@@ -23,6 +24,7 @@ const LIVE = [
   { href: "/recon", icon: "statements", module: "recon", title: "Statements", sub: "Reconcile supplier statements, pay & remit" },
   { href: "/pricing", icon: "pricing", module: "pricing", title: "Pricing", sub: "Supplier pricelists & delivery charges" },
   { href: "/triage", icon: "triage", module: "triage", title: "Triage", sub: "Sort the inbox into action folders" },
+  { href: "/site-health", icon: "health", module: "site_health", title: "Site Health", sub: "Product & site checks → tasks: images, SEO, collections, margins" },
 ];
 const SOON = [];
 
