@@ -154,11 +154,14 @@ export default function SiteHealth() {
     return tasks.filter((t) => t.status === "open" && t.fixable === "claude").map((t) => t.key);
   }
 
-  function toggleSelectAll() {
-    const keys = fixableOpenKeys();
-    const allOn = keys.length > 0 && keys.every((k) => selected[k]);
-    if (allOn) { setSelected({}); return; }
-    const n = {}; for (const k of keys) n[k] = true; setSelected(n);
+  function toggleSelectKeys(keys) {
+    setSelected((m) => {
+      const allOn = keys.length > 0 && keys.every((k) => m[k]);
+      const n = { ...m };
+      if (allOn) keys.forEach((k) => { delete n[k]; });
+      else keys.forEach((k) => { n[k] = true; });
+      return n;
+    });
   }
 
   async function draftSelected() {
@@ -254,7 +257,6 @@ export default function SiteHealth() {
   const selCount = selKeys.length;
   const toDraftCount = selKeys.filter((k) => !drafts[k] || drafts[k].error).length;
   const toApplyCount = selKeys.filter((k) => drafts[k] && !drafts[k].error && applied[k] !== true).length;
-  const allSelected = fixableKeys.length > 0 && fixableKeys.every((k) => selected[k]);
 
   // group tasks by problem (check_type) or by product (entity_id)
   const byProblem = groupBy === "problem";
@@ -338,10 +340,7 @@ export default function SiteHealth() {
       {/* Batch bar — select all, draft all, apply all (Claude-fixable open tasks) */}
       {fixableKeys.length > 0 && (
         <div className="card" style={{ padding: "10px 14px", marginBottom: 14, display: "flex", alignItems: "center", flexWrap: "wrap", gap: 12, background: "#f6f8ff", border: "1px solid #e2e8ff", position: "sticky", top: 8, zIndex: 5 }}>
-          <label className="sub" style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer", fontWeight: 700, color: "#1f2430" }}>
-            <input type="checkbox" checked={allSelected} onChange={toggleSelectAll} /> Select all fixable ({fixableKeys.length})
-          </label>
-          <span className="sub">{selCount} selected</span>
+          <b>{selCount}</b><span className="sub">selected{selCount === 0 ? " — tick a category, or individual tasks, to batch-fix" : ""}</span>
           <span style={{ flex: 1 }} />
           {selCount > 0 && <button className="btn ghost" onClick={() => setSelected({})}>Clear</button>}
           <button className="btn ghost" disabled={batchDrafting || toDraftCount === 0} onClick={draftSelected} title="Let Claude draft all selected fixes for review">
@@ -419,9 +418,16 @@ export default function SiteHealth() {
           order.map((gk) => {
             const items = groups[gk];
             const head = items[0];
+            const groupFixable = items.filter((t) => t.status === "open" && t.fixable === "claude").map((t) => t.key);
+            const groupAllSel = groupFixable.length > 0 && groupFixable.every((k) => selected[k]);
             return (
               <details key={gk} className="card" style={{ padding: 0, marginBottom: 10, overflow: "hidden" }}>
                 <summary style={{ display: "flex", alignItems: "center", gap: 10, padding: "10px 14px", background: "#f7f8fa", cursor: "pointer" }}>
+                  {groupFixable.length > 0 && (
+                    <label className="sub" onClick={(e) => e.stopPropagation()} style={{ display: "flex", alignItems: "center", gap: 5, cursor: "pointer" }} title="Select all fixable in this category">
+                      <input type="checkbox" checked={groupAllSel} onClick={(e) => e.stopPropagation()} onChange={() => toggleSelectKeys(groupFixable)} />
+                    </label>
+                  )}
                   {byProblem ? (
                     <>
                       <b>{CHECK_LABEL[gk] || gk}</b>
