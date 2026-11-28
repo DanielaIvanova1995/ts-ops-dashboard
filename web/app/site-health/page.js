@@ -37,8 +37,12 @@ export default function SiteHealth() {
   const [drafting, setDrafting] = useState(null);
   const [applying, setApplying] = useState(null);
   const [applied, setApplied] = useState({});     // key -> true | {error}
+  const [selected, setSelected] = useState({});   // key -> true (ticked drafts for batch apply)
+  const [batchApplying, setBatchApplying] = useState(false);
   const [log, setLog] = useState(null);            // null = not loaded, [] = loaded
   const [logOpen, setLogOpen] = useState(false);
+  const [undoing, setUndoing] = useState(null);    // log row id being undone
+  const [undone, setUndone] = useState({});        // log row id -> true
 
   useEffect(() => {
     let k = null;
@@ -141,6 +145,52 @@ export default function SiteHealth() {
     finally { setApplying(null); }
   }
 
+  function toggleSelect(key) {
+    setSelected((m) => { const n = { ...m }; if (n[key]) delete n[key]; else n[key] = true; return n; });
+  }
+
+  async function applySelected() {
+    const keys = Object.keys(selected).filter((k) => drafts[k] && !drafts[k].error && applied[k] !== true);
+    if (keys.length === 0) return;
+    setBatchApplying(true);
+    try {
+      const items = keys.map((k) => ({ key: k, draft: drafts[k] }));
+      const res = await jsonFetch("/site/fix/apply", { method: "POST", body: JSON.stringify({ items }) });
+      const d = await res.json();
+      const results = d.results || {};
+      let ok = 0, fail = 0;
+      const upd = {};
+      for (const k of keys) {
+        const r = results[k] || {};
+        if (r.ok) { upd[k] = true; ok++; } else { upd[k] = { error: r.error || "failed" }; fail++; }
+      }
+      setApplied((m) => ({ ...m, ...upd }));
+      setSelected({});
+      setNotice({ kind: fail ? "warn" : "ok", text: `Applied ${ok} change${ok === 1 ? "" : "s"}${fail ? `, ${fail} failed` : ""}.` });
+      setTimeout(() => setNotice(null), 2500);
+      if (logOpen) loadLog();
+    } catch (e) { setNotice({ kind: "warn", text: "Couldn't apply the selected fixes." }); }
+    finally { setBatchApplying(false); }
+  }
+
+  async function undoFix(rowId, ref, before, appliedTypes) {
+    setUndoing(rowId);
+    try {
+      const res = await jsonFetch("/site/fix/undo", { method: "POST", body: JSON.stringify({ ref: String(ref), before: before || {}, applied: appliedTypes || [] }) });
+      const d = await res.json();
+      const r = (d.result) || {};
+      if (r.ok) {
+        setUndone((m) => ({ ...m, [rowId]: true }));
+        setNotice({ kind: "ok", text: "Reverted on the live store." });
+        setTimeout(() => setNotice(null), 1800);
+        loadLog(); loadTasks();
+      } else {
+        setNotice({ kind: "warn", text: `Couldn't undo: ${r.error || "failed"}` });
+      }
+    } catch (e) { setNotice({ kind: "warn", text: "Couldn't undo." }); }
+    finally { setUndoing(null); }
+  }
+
   const loadLog = useCallback(async () => {
     try {
       const res = await jsonFetch("/site/fix/log?limit=200");
@@ -174,6 +224,8 @@ export default function SiteHealth() {
       </div>
     );
   }
+
+  const selCount = Object.keys(selected).filter((k) => drafts[k] && !drafts[k].error && applied[k] !== true).length;
 
   // group tasks by problem (check_type) or by product (entity_id)
   const byProblem = groupBy === "problem";
@@ -254,6 +306,18 @@ export default function SiteHealth() {
         </details>
       )}
 
+      {/* Batch apply bar — appears when drafts are ticked */}
+      {selCount > 0 && (
+        <div className="card" style={{ padding: "10px 14px", marginBottom: 14, display: "flex", alignItems: "center", gap: 12, background: "#f6f8ff", border: "1px solid #e2e8ff", position: "sticky", top: 8, zIndex: 5 }}>
+          <b>{selCount}</b><span className="sub">draft{selCount === 1 ? "" : "s"} selected to apply</span>
+          <span style={{ flex: 1 }} />
+          <button className="btn ghost" onClick={() => setSelected({})}>Clear</button>
+          <button className="btn primary" disabled={batchApplying} onClick={applySelected} title="Write all ticked drafts to the live store">
+            {batchApplying ? "Applying…" : `Apply ${selCount} selected`}
+          </button>
+        </div>
+      )}
+
       {/* Changes log — what Claude actually changed / what failed */}
       {logOpen && (
         <div className="card" style={{ padding: 0, marginBottom: 14, overflow: "hidden" }}>
@@ -270,26 +334,40 @@ export default function SiteHealth() {
           ) : (
             log.map((row, i) => {
               const d = parseLogDetail(row);
+              const isUndo = row.action === "product_fix_undo";
               const failed = row.action === "product_fix_failed" || d.status === "failed";
+              const rowId = `${row.at}|${row.ref}|${row.action}`;
+              const wasUndone = !!undone[rowId];
+              const badge = isUndo ? { t: "UNDONE", bg: "#f1f1f3", fg: "#5a6068" }
+                : failed ? { t: "FAILED", bg: "#fdeaea", fg: "#b22828" }
+                : { t: "CHANGED", bg: "#e7f6ec", fg: "#245c34" };
+              const canUndo = row.action === "product_fix" && !wasUndone && Array.isArray(d.applied) && d.applied.length > 0;
               return (
-                <div key={row.id || i} style={{ padding: "9px 14px", borderTop: "1px solid #f2f3f5" }}>
+                <div key={rowId + i} style={{ padding: "9px 14px", borderTop: "1px solid #f2f3f5", opacity: wasUndone ? 0.6 : 1 }}>
                   <div style={{ display: "flex", alignItems: "flex-start", gap: 10 }}>
-                    <span className="pill" style={{ background: failed ? "#fdeaea" : "#e7f6ec", color: failed ? "#b22828" : "#245c34", padding: "2px 8px", borderRadius: 999, fontSize: 11, fontWeight: 700, whiteSpace: "nowrap" }}>
-                      {failed ? "FAILED" : "CHANGED"}
+                    <span className="pill" style={{ background: badge.bg, color: badge.fg, padding: "2px 8px", borderRadius: 999, fontSize: 11, fontWeight: 700, whiteSpace: "nowrap" }}>
+                      {badge.t}
                     </span>
                     <div style={{ flex: 1, minWidth: 0 }}>
                       <div style={{ fontWeight: 600 }}>{d.t || row.detail}</div>
                       <div className="sub" style={{ marginTop: 1 }}>
                         {row.at ? new Date(row.at).toLocaleString("en-GB") : ""}{row.ref ? ` · product ${row.ref}` : ""}
                       </div>
-                      {!failed && d.before && (d.before.seo || d.before.descriptionHtml) && (
+                      {!failed && !isUndo && d.before && (d.before.seo || d.before.descriptionHtml) && (
                         <details style={{ marginTop: 3 }}>
-                          <summary className="sub" style={{ cursor: "pointer" }}>Before (for undo)</summary>
+                          <summary className="sub" style={{ cursor: "pointer" }}>Before</summary>
                           {d.before.seo && <div className="sub" style={{ marginTop: 2 }}>SEO: {JSON.stringify(d.before.seo)}</div>}
                           {d.before.descriptionHtml && <div className="sub" style={{ marginTop: 2, whiteSpace: "pre-wrap", wordBreak: "break-word" }}>Desc: {d.before.descriptionHtml.slice(0, 400)}</div>}
                         </details>
                       )}
                     </div>
+                    {wasUndone ? (
+                      <span className="sub" style={{ color: "#5a6068", whiteSpace: "nowrap" }}>↩ undone</span>
+                    ) : canUndo ? (
+                      <button className="btn ghost" disabled={undoing === rowId} onClick={() => undoFix(rowId, row.ref, d.before, d.applied)} title="Put this product back the way it was before Claude changed it">
+                        {undoing === rowId ? "Undoing…" : "Undo"}
+                      </button>
+                    ) : null}
                   </div>
                 </div>
               );
@@ -356,10 +434,13 @@ export default function SiteHealth() {
                             ) : applied[t.key] && applied[t.key].error ? (
                               <div className="sub" style={{ marginTop: 4, color: "#b22828" }}>Apply failed: {applied[t.key].error}</div>
                             ) : (
-                              <div style={{ marginTop: 6, display: "flex", alignItems: "center", gap: 10 }}>
+                              <div style={{ marginTop: 6, display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
                                 <button className="btn primary" disabled={applying === t.key} onClick={() => applyFix(t.key)} title="Write this change to the live store">
                                   {applying === t.key ? "Applying…" : "Apply this fix"}
                                 </button>
+                                <label className="sub" style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer" }} title="Tick several, then Apply selected together">
+                                  <input type="checkbox" checked={!!selected[t.key]} onChange={() => toggleSelect(t.key)} /> Select for batch
+                                </label>
                                 <span className="sub" style={{ color: "#8a6d00" }}>Writes only this field. Logged with before/after.</span>
                               </div>
                             )}

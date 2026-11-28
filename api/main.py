@@ -6071,9 +6071,26 @@ def site_fix_apply(body: SiteApplyIn):
 
 @app.get("/site/fix/log", dependencies=[Depends(require_key)])
 def site_fix_log(limit: int = 200):
-    """What Claude actually changed (and what failed) via Site Health — the change log."""
+    """What Claude actually changed (and what failed / was undone) via Site Health — the change log."""
     import supabase_db as sdb
     return {"log": sdb.site_fix_log_recent(limit=limit)}
+
+
+class SiteUndoIn(BaseModel):
+    ref: str
+    before: dict = {}
+    applied: list[str] = []
+
+
+@app.post("/site/fix/undo", dependencies=[Depends(require_key)])
+def site_fix_undo(body: SiteUndoIn):
+    """UNDO an applied product fix — writes the logged before-state back to Shopify and reopens the
+    affected tasks. Only reverses the safe product-data fields that were changed."""
+    import site_health_apply as ap
+    try:
+        return {"ok": True, "result": ap.undo(body.ref, body.before or {}, body.applied or [])}
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(status_code=502, detail=f"Couldn't undo: {str(e)[:200]}")
 
 
 # ---- Quotes: Cedral cladding take-off → priced quote (all-AJW) ---------------------------------

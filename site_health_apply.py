@@ -108,11 +108,16 @@ def apply(items: list) -> dict:
                 _product_update(pinput)
             if g["alt_ids"] and g["alt_text"]:
                 _file_update([{"id": m, "alt": g["alt_text"]} for m in g["alt_ids"]])
-            # LOG the actual change (success) — readable summary (t) + before state (for undo)
+            # LOG the actual change (success) — readable summary (t) + before state (for undo).
+            # Keep the log small: only store the description when we changed it (it's thin by
+            # definition), and the image ids only when we set alt — enough to fully reverse.
+            before_log = {"seo": before.get("seo")}
+            if "short_description" in types:
+                before_log["descriptionHtml"] = (before.get("descriptionHtml") or "")[:2500]
+            if g["alt_text"] and g["alt_ids"]:
+                before_log["alt_image_ids"] = g["alt_ids"]
             detail = {"t": f"{title}: updated {', '.join(_LBL.get(c, c) for c in types)}",
-                      "status": "applied", "applied": types,
-                      "before": {"seo": before.get("seo"),
-                                 "descriptionHtml": (before.get("descriptionHtml") or "")[:2000]}}
+                      "status": "applied", "applied": types, "before": before_log}
             sdb.audit("Claude (Site Health)", "product_fix", json.dumps(detail)[:3500], str(pid))
             for key, _ct in g["items"]:
                 sdb.site_task_set_status(key, "fixed")
@@ -135,3 +140,48 @@ def apply(items: list) -> dict:
             for key, _ct in g["items"]:
                 results[key] = {"ok": False, "error": msg}
     return results
+
+
+def undo(ref, before: dict, applied: list) -> dict:
+    """Reverse an applied fix by writing the logged BEFORE-state back to Shopify.
+    ref = product id; before = {seo, descriptionHtml?, alt_image_ids?} from the change log;
+    applied = the check_types that were applied. Fields that were empty before are cleared (so the
+    page falls back to the product name). Reopens the affected tasks and logs the reversal."""
+    before = before or {}
+    applied = applied or []
+    pid = ref
+    pinput = {"id": _gid(pid)}
+    bseo = before.get("seo") or {}
+    seo = {}
+    if "missing_seo_title" in applied:
+        seo["title"] = bseo.get("title") or ""
+    if "missing_seo_desc" in applied:
+        seo["description"] = bseo.get("description") or ""
+    if seo:
+        pinput["seo"] = seo
+    if "short_description" in applied and "descriptionHtml" in before:
+        pinput["descriptionHtml"] = before.get("descriptionHtml") or ""
+    try:
+        if len(pinput) > 1:
+            _product_update(pinput)
+        ids = before.get("alt_image_ids") or []
+        if "missing_alt" in applied and ids:
+            _file_update([{"id": m, "alt": ""} for m in ids])
+    except Exception as e:  # noqa: BLE001
+        msg = str(e)
+        if "write_products" in msg or "Access denied" in msg:
+            msg = ("Shopify hasn't granted this app permission to edit products "
+                   "(needs the 'write_products' scope).")
+        return {"ok": False, "error": msg[:200]}
+    try:
+        sdb.audit("Claude (Site Health)", "product_fix_undo",
+                  json.dumps({"t": f"Reverted {', '.join(_LBL.get(c, c) for c in applied)}",
+                              "status": "undone", "reverted": applied})[:1500], str(pid))
+    except Exception:  # noqa: BLE001
+        pass
+    for ct in applied:
+        try:
+            sdb.site_task_set_status(f"product:{pid}:{ct}", "open")
+        except Exception:  # noqa: BLE001
+            pass
+    return {"ok": True}

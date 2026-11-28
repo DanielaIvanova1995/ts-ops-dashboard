@@ -775,7 +775,7 @@ def site_fix_log_recent(limit: int = 200) -> list:
         return []
     try:
         r = (_client().table("audit_log").select("at,actor,action,detail,ref")
-             .in_("action", ["product_fix", "product_fix_failed"])
+             .in_("action", ["product_fix", "product_fix_failed", "product_fix_undo"])
              .order("at", desc=True).limit(limit).execute())
         return r.data or []
     except Exception:  # noqa: BLE001
