@@ -542,6 +542,14 @@ def expected_delivery(supplier, goods=None, ship=None, lines=None):
             return nuie_delivery.expected(lines, ship)
         except Exception:  # noqa: BLE001
             return None
+    if s.startswith("mbdecor") or s.startswith("mbdiy"):
+        # MB Decor dropship: flat per-delivery carriage by postcode zone (£10/£25/£35 ex-VAT), no
+        # free-over threshold. Postcode outside their service area → None (query, not a false flag).
+        try:
+            import mbdecor_delivery
+            return mbdecor_delivery.expected(ship)
+        except Exception:  # noqa: BLE001
+            return None
     if s.startswith("southern"):
         # RoofArt (rainwater/steel sheeting via Southern) uses its own value/size model, not the
         # postcode zones.

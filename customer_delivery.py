@@ -41,18 +41,42 @@ RULES: dict[str, list[tuple[float | None, float]]] = {
 
 # Human labels for the delivery-catalog display (fall back to .title() otherwise).
 NAMES = {"eurocell": "Eurocell", "gap": "GAP", "travisperkins": "Travis Perkins",
-         "wallsandfloors": "Walls and Floors"}
+         "wallsandfloors": "Walls and Floors", "mbdecor": "MB Decor"}
+
+# Zone-priced suppliers (charge depends on the delivery POSTCODE, not order value). We charge the
+# customer the exact same ex-VAT zone rate the supplier charges us (pass-through), so these are priced
+# from a dedicated module given the ship postcode rather than from value bands.
+_ZONE_SUPPLIERS = {"mbdecor", "mbdiy", "mbdecordiy", "mbdecordly"}
+
+
+def _is_mbdecor(ns: str) -> bool:
+    return ns.startswith("mbdecor") or ns.startswith("mbdiy")
+
+
+def _zone_charge(ns: str, ship):
+    if _is_mbdecor(ns):
+        try:
+            import mbdecor_delivery
+            return mbdecor_delivery.expected(ship)
+        except Exception:  # noqa: BLE001
+            return None
+    return None
 
 
 def is_modelled(supplier: str) -> bool:
     """True if we have a customer-delivery rule for this supplier."""
-    return _norm(supplier) in RULES
+    ns = _norm(supplier)
+    return ns in RULES or ns in _ZONE_SUPPLIERS
 
 
-def charge(supplier: str, goods_ex_vat: float | None) -> float | None:
-    """Ex-VAT customer delivery charge for `supplier` at this ex-VAT slice value, or None if the
-    supplier has no rule yet. goods_ex_vat None/blank is treated as £0 (so the first band applies)."""
-    bands = RULES.get(_norm(supplier))
+def charge(supplier: str, goods_ex_vat: float | None, ship=None) -> float | None:
+    """Ex-VAT customer delivery charge for `supplier`, or None if the supplier isn't modelled yet.
+    Value-banded suppliers use goods_ex_vat; zone-priced suppliers (e.g. MB Decor) use `ship`
+    (a {postcode,country} dict or a postcode string). goods_ex_vat None/blank → £0 (first band)."""
+    ns = _norm(supplier)
+    if ns in _ZONE_SUPPLIERS:
+        return _zone_charge(ns, ship)
+    bands = RULES.get(ns)
     if not bands:
         return None
     try:
@@ -67,7 +91,12 @@ def charge(supplier: str, goods_ex_vat: float | None) -> float | None:
 
 def describe(supplier: str) -> str | None:
     """One-line plain-English summary of a supplier's bands for the delivery catalog, or None."""
-    bands = RULES.get(_norm(supplier))
+    ns = _norm(supplier)
+    if ns in _ZONE_SUPPLIERS:
+        if _is_mbdecor(ns):
+            return "by postcode zone: £10 (NE) / £25 (mainland & south) / £35 (far south & Scotland) (ex VAT)"
+        return "by delivery postcode (ex VAT)"
+    bands = RULES.get(ns)
     if not bands:
         return None
     parts, low = [], 0.0

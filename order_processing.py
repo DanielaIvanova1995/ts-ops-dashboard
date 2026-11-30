@@ -1101,7 +1101,7 @@ def _process_split(o, res):
     for idx, (route, glines) in enumerate(groups, start=1):
         gsup = glines[0].get("supplier")
         gsub = sub(glines)                               # this supplier's goods, ex VAT, net discount
-        dvx = customer_delivery.charge(gsup, gsub)       # ex-VAT customer delivery for this slice, or None
+        dvx = customer_delivery.charge(gsup, gsub, ship=pc)   # ex-VAT customer delivery for this slice (pc = postcode, for zone suppliers), or None
         if dvx is not None:
             # (goods + our customer delivery charge), ex VAT, grossed to inc VAT for Monday '£ to us'
             psell = round((gsub + dvx) * 1.2, 2)
