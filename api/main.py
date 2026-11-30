@@ -6055,6 +6055,62 @@ def site_orders_scan_status():
     return _get_status("site_scan_orders") or {"pending": False}
 
 
+@app.post("/site/homepage/scan", dependencies=[Depends(require_key)])
+def site_homepage_scan():
+    """Check the live homepage (loads + has content + a Claude pass for expired/seasonal content) →
+    sync tasks (kind='homepage'). Background; poll /site/homepage/scan-status. Read-only."""
+    import threading
+    import uuid
+    import site_health_homepage as shh
+    import supabase_db as sdb
+    job = uuid.uuid4().hex[:12]
+    _save_status("site_scan_homepage", {"pending": True, "job": job, "flagged": 0, "opened": 0, "closed": 0})
+    cfg = _site_cfg()
+
+    def _work():
+        flagged = opened = closed = 0
+        try:
+            for hit in shh.scan_homepage(cfg=cfg):
+                flagged += 1
+                o, c = sdb.site_task_sync("homepage", hit["entity_id"], hit["entity_title"],
+                                          hit["entity_url"], hit["findings"])
+                opened += o
+                closed += c
+            # when nothing is flagged, still reconcile so a previously-open issue auto-closes
+            if flagged == 0:
+                sdb.site_task_sync("homepage", "homepage", "Homepage",
+                                   shh.homepage_url(), [])
+            _save_status("site_scan_homepage", {"pending": False, "ok": True, "job": job,
+                                                "flagged": flagged, "opened": opened, "closed": closed})
+        except Exception as e:  # noqa: BLE001
+            _save_status("site_scan_homepage", {"pending": False, "ok": False, "job": job,
+                                                "error": str(e)[:300], "flagged": flagged})
+
+    threading.Thread(target=_work, name="site-scan-homepage", daemon=True).start()
+    return {"ok": True, "pending": True, "job": job}
+
+
+@app.get("/site/homepage/scan-status", dependencies=[Depends(require_key)])
+def site_homepage_scan_status():
+    return _get_status("site_scan_homepage") or {"pending": False}
+
+
+@app.get("/site/digest", dependencies=[Depends(require_key)])
+def site_digest():
+    """Cross-cutting 'daily digest' — open-task counts across products, orders and the homepage, so you
+    can see the whole site's health at a glance. Read-only; computed on demand."""
+    import datetime as _dt
+    import supabase_db as sdb
+    out = {"generated_at": _dt.datetime.utcnow().isoformat() + "Z", "sections": {}}
+    for kind, label in (("product", "Products"), ("order", "Orders"), ("homepage", "Homepage")):
+        s = sdb.site_tasks_summary(kind=kind) or {}
+        out["sections"][kind] = {"label": label, "open": s.get("open", 0), "high": s.get("high", 0),
+                                 "by_check": s.get("by_check", {})}
+    out["open_total"] = sum(v["open"] for v in out["sections"].values())
+    out["high_total"] = sum(v["high"] for v in out["sections"].values())
+    return out
+
+
 @app.get("/site/tasks", dependencies=[Depends(require_key)])
 def site_tasks(kind: str = "product", status: str = "open", fixable: str | None = None):
     import supabase_db as sdb

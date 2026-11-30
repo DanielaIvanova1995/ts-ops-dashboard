@@ -18,6 +18,9 @@ const CHECK_LABEL = {
   low_margin: "Low margin",
   order_below_cost: "Order sold below cost",
   order_low_margin: "Order below target margin",
+  homepage_unreachable: "Homepage not loading",
+  homepage_thin: "Homepage looks empty",
+  homepage_content: "Homepage may be out of date",
 };
 const SEV = { high: "#b22828", medium: "#c97e2a", low: "#5a6068" };
 
@@ -36,6 +39,7 @@ export default function SiteHealth() {
   const [scan, setScan] = useState(null);
   const [loading, setLoading] = useState(false);
   const [notice, setNotice] = useState(null);
+  const [digest, setDigest] = useState(null);
   const [drafts, setDrafts] = useState({});
   const [drafting, setDrafting] = useState(null);
   const [applying, setApplying] = useState(null);
@@ -78,8 +82,9 @@ export default function SiteHealth() {
   useEffect(() => {
     if (!accessKey) return;
     loadTasks();
+    loadDigest();
     jsonFetch("/site/config").then((r) => r.json()).then((d) => setCfg(d.config)).catch(() => {});
-  }, [accessKey, loadTasks, jsonFetch]);
+  }, [accessKey, loadTasks, loadDigest, jsonFetch]);
 
   function submitKey(e) {
     e.preventDefault();
@@ -88,11 +93,20 @@ export default function SiteHealth() {
     setAccessKey(k); setNeedKey(false);
   }
 
+  const loadDigest = useCallback(async () => {
+    try { const r = await jsonFetch("/site/digest"); setDigest(await r.json()); } catch (e) { /* ignore */ }
+  }, [jsonFetch]);
+
   async function runScan(limit) {
-    const scanPath = view === "order" ? "/site/orders/scan" : "/site/scan";
-    const statusPath = view === "order" ? "/site/orders/scan-status" : "/site/scan-status";
+    const paths = {
+      product: ["/site/scan", "/site/scan-status"],
+      order: ["/site/orders/scan", "/site/orders/scan-status"],
+      homepage: ["/site/homepage/scan", "/site/homepage/scan-status"],
+    };
+    const [scanPath, statusPath] = paths[view] || paths.product;
+    const canLimit = view !== "homepage";
     try {
-      const res = await jsonFetch(`${scanPath}${limit ? `?limit=${limit}` : ""}`, { method: "POST" });
+      const res = await jsonFetch(`${scanPath}${limit && canLimit ? `?limit=${limit}` : ""}`, { method: "POST" });
       await res.json();
       setScan({ pending: true, flagged: 0, opened: 0, closed: 0 });
       const t = setInterval(async () => {
@@ -100,7 +114,7 @@ export default function SiteHealth() {
           const r = await jsonFetch(statusPath);
           const d = await r.json();
           setScan(d);
-          if (!d.pending) { clearInterval(t); loadTasks(); }
+          if (!d.pending) { clearInterval(t); loadTasks(); loadDigest(); }
         } catch (e) { clearInterval(t); }
       }, 2000);
     } catch (e) { setNotice({ kind: "warn", text: "Couldn't start the scan." }); }
@@ -274,7 +288,7 @@ export default function SiteHealth() {
       <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 6 }}>
         <h1 style={{ margin: 0 }}>Site Health</h1>
         <div style={{ display: "flex", gap: 6 }}>
-          {[["product", "Products"], ["order", "Orders"]].map(([v, lbl]) => (
+          {[["product", "Products"], ["order", "Orders"], ["homepage", "Homepage"]].map(([v, lbl]) => (
             <button key={v} className={`btn ${view === v ? "primary" : "ghost"}`} style={{ padding: "4px 12px" }}
               onClick={() => { if (view !== v) { setView(v); setScan(null); setSelected({}); } }}>{lbl}</button>
           ))}
@@ -288,8 +302,29 @@ export default function SiteHealth() {
       <p className="sub" style={{ marginTop: 0 }}>
         {view === "order"
           ? "Checks recent paid orders for sales below cost or under target margin — after discounts. Review only; nothing changes the store."
+          : view === "homepage"
+          ? "Checks the live homepage loads, has content, and isn't showing anything out of date or out of season. Review only."
           : "Checks your products for problems and lists them as tasks. Nothing changes the live site — it only reports."}
       </p>
+
+      {/* Daily digest — whole-site health at a glance */}
+      {digest && (
+        <div className="card" style={{ padding: "8px 14px", marginBottom: 12, display: "flex", flexWrap: "wrap", alignItems: "center", gap: 14 }}>
+          <b style={{ fontSize: 13 }}>Site at a glance</b>
+          {["product", "order", "homepage"].map((k) => {
+            const s = (digest.sections || {})[k] || {};
+            const active = view === k;
+            return (
+              <button key={k} onClick={() => { if (!active) { setView(k); setScan(null); setSelected({}); } }}
+                className="sub" style={{ background: "none", border: "none", cursor: "pointer", padding: 0, fontWeight: active ? 700 : 400, color: active ? "#1f2430" : "#5a6068" }}>
+                {s.label}: <b>{s.open || 0}</b>{s.high ? <span style={{ color: SEV.high }}> ({s.high} high)</span> : null}
+              </button>
+            );
+          })}
+          <span style={{ flex: 1 }} />
+          <button className="btn ghost" onClick={loadDigest} title="Refresh the at-a-glance counts">↻</button>
+        </div>
+      )}
 
       {notice && <div className={`route-msg ${notice.kind === "ok" ? "ok" : "warn"}`} style={{ marginBottom: 10 }}>{notice.text}</div>}
 
@@ -297,13 +332,15 @@ export default function SiteHealth() {
       <div className="card" style={{ padding: 14, marginBottom: 14 }}>
         <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 10 }}>
           <button className="btn primary" disabled={scan && scan.pending} onClick={() => runScan()}>
-            {scan && scan.pending ? "Scanning…" : "Run a scan"}
+            {scan && scan.pending ? "Scanning…" : view === "homepage" ? "Check homepage" : "Run a scan"}
           </button>
-          <button className="btn ghost" disabled={scan && scan.pending} onClick={() => runScan(100)} title={`Quick scan of the most recent 100 ${view === "order" ? "orders" : "products"}`}>Quick scan (100)</button>
+          {view !== "homepage" && (
+            <button className="btn ghost" disabled={scan && scan.pending} onClick={() => runScan(100)} title={`Quick scan of the most recent 100 ${view === "order" ? "orders" : "products"}`}>Quick scan (100)</button>
+          )}
           {scan && (
             <span className="sub">
-              {scan.pending ? `Checking ${view === "order" ? "orders" : "products"}… ` : scan.ok === false ? `Scan error: ${scan.error || ""}` : "Last scan: "}
-              {typeof scan.flagged === "number" && <> {scan.flagged} {view === "order" ? "order(s)" : "product(s)"} with issues · {scan.opened || 0} task(s) {scan.closed ? `· ${scan.closed} auto-closed` : ""}</>}
+              {scan.pending ? `Checking ${view === "order" ? "orders" : view === "homepage" ? "the homepage" : "products"}… ` : scan.ok === false ? `Scan error: ${scan.error || ""}` : "Last scan: "}
+              {typeof scan.flagged === "number" && <> {scan.flagged} {view === "order" ? "order(s)" : view === "homepage" ? "page(s)" : "product(s)"} with issues · {scan.opened || 0} task(s) {scan.closed ? `· ${scan.closed} auto-closed` : ""}</>}
             </span>
           )}
           <span style={{ flex: 1 }} />
@@ -429,7 +466,7 @@ export default function SiteHealth() {
       {/* Tasks */}
       {loading ? <div className="card"><div className="state">Loading tasks…</div></div>
         : tasks.length === 0 ? (
-          <div className="card"><div className="state">No {statusFilter || ""} tasks. {statusFilter === "open" ? `Run a scan to check your ${view === "order" ? "recent orders" : "products"}.` : ""}</div></div>
+          <div className="card"><div className="state">No {statusFilter || ""} tasks. {statusFilter === "open" ? (view === "homepage" ? "Run “Check homepage” to review the homepage." : `Run a scan to check your ${view === "order" ? "recent orders" : "products"}.`) : ""}</div></div>
         ) : (
           order.map((gk) => {
             const items = groups[gk];
