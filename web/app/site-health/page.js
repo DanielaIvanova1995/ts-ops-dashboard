@@ -82,6 +82,10 @@ export default function SiteHealth() {
     } catch (e) { /* 401 handled in jsonFetch */ } finally { setLoading(false); }
   }, [accessKey, view, statusFilter, fixableFilter, jsonFetch]);
 
+  const loadDigest = useCallback(async () => {
+    try { const r = await jsonFetch("/site/digest"); setDigest(await r.json()); } catch (e) { /* ignore */ }
+  }, [jsonFetch]);
+
   useEffect(() => {
     if (!accessKey) return;
     loadTasks();
@@ -95,10 +99,6 @@ export default function SiteHealth() {
     try { localStorage.setItem(KEY_STORE, k); } catch {}
     setAccessKey(k); setNeedKey(false);
   }
-
-  const loadDigest = useCallback(async () => {
-    try { const r = await jsonFetch("/site/digest"); setDigest(await r.json()); } catch (e) { /* ignore */ }
-  }, [jsonFetch]);
 
   async function runScan(limit) {
     const paths = {
