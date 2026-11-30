@@ -21,6 +21,9 @@ const CHECK_LABEL = {
   homepage_unreachable: "Homepage not loading",
   homepage_thin: "Homepage looks empty",
   homepage_content: "Homepage may be out of date",
+  low_performance: "Slow page (low score)",
+  slow_lcp: "Slow to load (LCP)",
+  high_cls: "Layout shifts (CLS)",
 };
 const SEV = { high: "#b22828", medium: "#c97e2a", low: "#5a6068" };
 
@@ -102,9 +105,10 @@ export default function SiteHealth() {
       product: ["/site/scan", "/site/scan-status"],
       order: ["/site/orders/scan", "/site/orders/scan-status"],
       homepage: ["/site/homepage/scan", "/site/homepage/scan-status"],
+      speed: ["/site/speed/scan", "/site/speed/scan-status"],
     };
     const [scanPath, statusPath] = paths[view] || paths.product;
-    const canLimit = view !== "homepage";
+    const canLimit = view === "product" || view === "order";
     try {
       const res = await jsonFetch(`${scanPath}${limit && canLimit ? `?limit=${limit}` : ""}`, { method: "POST" });
       await res.json();
@@ -288,7 +292,7 @@ export default function SiteHealth() {
       <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 6 }}>
         <h1 style={{ margin: 0 }}>Site Health</h1>
         <div style={{ display: "flex", gap: 6 }}>
-          {[["product", "Products"], ["order", "Orders"], ["homepage", "Homepage"]].map(([v, lbl]) => (
+          {[["product", "Products"], ["order", "Orders"], ["homepage", "Homepage"], ["speed", "Speed"]].map(([v, lbl]) => (
             <button key={v} className={`btn ${view === v ? "primary" : "ghost"}`} style={{ padding: "4px 12px" }}
               onClick={() => { if (view !== v) { setView(v); setScan(null); setSelected({}); } }}>{lbl}</button>
           ))}
@@ -304,6 +308,8 @@ export default function SiteHealth() {
           ? "Checks recent paid orders for sales below cost or under target margin — after discounts. Review only; nothing changes the store."
           : view === "homepage"
           ? "Checks the live homepage loads, has content, and isn't showing anything out of date or out of season. Review only."
+          : view === "speed"
+          ? "Measures Core Web Vitals (Google PageSpeed) on your key pages and flags slow loads or layout shift. Review only."
           : "Checks your products for problems and lists them as tasks. Nothing changes the live site — it only reports."}
       </p>
 
@@ -311,7 +317,7 @@ export default function SiteHealth() {
       {digest && (
         <div className="card" style={{ padding: "8px 14px", marginBottom: 12, display: "flex", flexWrap: "wrap", alignItems: "center", gap: 14 }}>
           <b style={{ fontSize: 13 }}>Site at a glance</b>
-          {["product", "order", "homepage"].map((k) => {
+          {["product", "order", "homepage", "speed"].map((k) => {
             const s = (digest.sections || {})[k] || {};
             const active = view === k;
             return (
@@ -332,15 +338,16 @@ export default function SiteHealth() {
       <div className="card" style={{ padding: 14, marginBottom: 14 }}>
         <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 10 }}>
           <button className="btn primary" disabled={scan && scan.pending} onClick={() => runScan()}>
-            {scan && scan.pending ? "Scanning…" : view === "homepage" ? "Check homepage" : "Run a scan"}
+            {scan && scan.pending ? "Scanning…" : view === "homepage" ? "Check homepage" : view === "speed" ? "Check speed" : "Run a scan"}
           </button>
-          {view !== "homepage" && (
+          {(view === "product" || view === "order") && (
             <button className="btn ghost" disabled={scan && scan.pending} onClick={() => runScan(100)} title={`Quick scan of the most recent 100 ${view === "order" ? "orders" : "products"}`}>Quick scan (100)</button>
           )}
+          {view === "speed" && <span className="sub">Measures the homepage + all-products page (~30s each).</span>}
           {scan && (
             <span className="sub">
-              {scan.pending ? `Checking ${view === "order" ? "orders" : view === "homepage" ? "the homepage" : "products"}… ` : scan.ok === false ? `Scan error: ${scan.error || ""}` : "Last scan: "}
-              {typeof scan.flagged === "number" && <> {scan.flagged} {view === "order" ? "order(s)" : view === "homepage" ? "page(s)" : "product(s)"} with issues · {scan.opened || 0} task(s) {scan.closed ? `· ${scan.closed} auto-closed` : ""}</>}
+              {scan.pending ? `Checking ${view === "order" ? "orders" : view === "homepage" ? "the homepage" : view === "speed" ? "page speed" : "products"}… ` : scan.ok === false ? `Scan error: ${scan.error || ""}` : "Last scan: "}
+              {typeof scan.flagged === "number" && <> {scan.flagged} {view === "order" ? "order(s)" : view === "product" ? "product(s)" : "page(s)"} with issues · {scan.opened || 0} task(s) {scan.closed ? `· ${scan.closed} auto-closed` : ""}</>}
             </span>
           )}
           <span style={{ flex: 1 }} />
@@ -386,6 +393,10 @@ export default function SiteHealth() {
               <input type="number" className="numin" defaultValue={cfg.min_desc_chars} onBlur={(e) => saveCfg({ min_desc_chars: Number(e.target.value) })} /></span>
             <span className="inv-set"><span className="sub">Order lookback (days)</span>
               <input type="number" className="numin" defaultValue={cfg.order_days} onBlur={(e) => saveCfg({ order_days: Number(e.target.value) })} /></span>
+            <span className="inv-set"><span className="sub">Min speed score</span>
+              <input type="number" className="numin" defaultValue={cfg.perf_min} onBlur={(e) => saveCfg({ perf_min: Number(e.target.value) })} /></span>
+            <span className="inv-set"><span className="sub">Max LCP (s)</span>
+              <input type="number" step="0.1" className="numin" defaultValue={cfg.lcp_max} onBlur={(e) => saveCfg({ lcp_max: Number(e.target.value) })} /></span>
           </div>
         </details>
       )}
@@ -466,7 +477,7 @@ export default function SiteHealth() {
       {/* Tasks */}
       {loading ? <div className="card"><div className="state">Loading tasks…</div></div>
         : tasks.length === 0 ? (
-          <div className="card"><div className="state">No {statusFilter || ""} tasks. {statusFilter === "open" ? (view === "homepage" ? "Run “Check homepage” to review the homepage." : `Run a scan to check your ${view === "order" ? "recent orders" : "products"}.`) : ""}</div></div>
+          <div className="card"><div className="state">No {statusFilter || ""} tasks. {statusFilter === "open" ? (view === "homepage" ? "Run “Check homepage” to review the homepage." : view === "speed" ? "Run “Check speed” to measure your key pages." : `Run a scan to check your ${view === "order" ? "recent orders" : "products"}.`) : ""}</div></div>
         ) : (
           order.map((gk) => {
             const items = groups[gk];

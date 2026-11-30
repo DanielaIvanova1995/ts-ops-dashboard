@@ -5942,7 +5942,8 @@ def pricing_delivery():
 def _site_cfg() -> dict:
     import supabase_db as sdb
     base = {"enabled": False, "min_images": 2, "min_desc_chars": 60, "margin_min": 15.0,
-            "order_days": 30}
+            "order_days": 30, "speed_strategy": "mobile", "perf_min": 50.0, "lcp_max": 2.5,
+            "cls_max": 0.1}
     try:
         saved = sdb.config_get("site_health", {}) or {}
         if isinstance(saved, dict):
@@ -5963,6 +5964,10 @@ class SiteCfgIn(BaseModel):
     min_desc_chars: int | None = None
     margin_min: float | None = None
     order_days: int | None = None
+    speed_strategy: str | None = None
+    perf_min: float | None = None
+    lcp_max: float | None = None
+    cls_max: float | None = None
 
 
 @app.post("/site/config", dependencies=[Depends(require_key)])
@@ -6095,14 +6100,61 @@ def site_homepage_scan_status():
     return _get_status("site_scan_homepage") or {"pending": False}
 
 
+@app.post("/site/speed/scan", dependencies=[Depends(require_key)])
+def site_speed_scan():
+    """Measure Core Web Vitals (PageSpeed Insights) on the key pages → sync tasks (kind='speed').
+    Background; poll /site/speed/scan-status. Read-only; just measures pages."""
+    import threading
+    import uuid
+    import site_health_speed as shs
+    import supabase_db as sdb
+    job = uuid.uuid4().hex[:12]
+    _save_status("site_scan_speed", {"pending": True, "job": job, "flagged": 0, "opened": 0, "closed": 0})
+    cfg = _site_cfg()
+    checks_cfg = {k: cfg.get(k) for k in ("speed_strategy", "perf_min", "lcp_max", "cls_max") if cfg.get(k) is not None}
+
+    def _work():
+        flagged = opened = closed = measured = 0
+        errors = []
+        try:
+            for hit in shs.scan_speed(cfg=checks_cfg):
+                if not hit.get("ok"):
+                    if hit.get("error"):
+                        errors.append(hit["error"])
+                    continue                 # don't sync a failed measurement (would auto-close real issues)
+                measured += 1
+                if hit["findings"]:
+                    flagged += 1
+                o, c = sdb.site_task_sync("speed", hit["entity_id"], hit["entity_title"],
+                                          hit["entity_url"], hit["findings"])
+                opened += o
+                closed += c
+            ok = measured > 0 and not errors
+            _save_status("site_scan_speed", {"pending": False, "ok": ok, "job": job, "flagged": flagged,
+                                             "opened": opened, "closed": closed,
+                                             "error": ("; ".join(dict.fromkeys(errors)) if errors else None)})
+        except Exception as e:  # noqa: BLE001
+            _save_status("site_scan_speed", {"pending": False, "ok": False, "job": job,
+                                             "error": str(e)[:300], "flagged": flagged})
+
+    threading.Thread(target=_work, name="site-scan-speed", daemon=True).start()
+    return {"ok": True, "pending": True, "job": job}
+
+
+@app.get("/site/speed/scan-status", dependencies=[Depends(require_key)])
+def site_speed_scan_status():
+    return _get_status("site_scan_speed") or {"pending": False}
+
+
 @app.get("/site/digest", dependencies=[Depends(require_key)])
 def site_digest():
-    """Cross-cutting 'daily digest' — open-task counts across products, orders and the homepage, so you
-    can see the whole site's health at a glance. Read-only; computed on demand."""
+    """Cross-cutting 'daily digest' — open-task counts across products, orders, homepage and speed, so
+    you can see the whole site's health at a glance. Read-only; computed on demand."""
     import datetime as _dt
     import supabase_db as sdb
     out = {"generated_at": _dt.datetime.utcnow().isoformat() + "Z", "sections": {}}
-    for kind, label in (("product", "Products"), ("order", "Orders"), ("homepage", "Homepage")):
+    for kind, label in (("product", "Products"), ("order", "Orders"), ("homepage", "Homepage"),
+                        ("speed", "Speed")):
         s = sdb.site_tasks_summary(kind=kind) or {}
         out["sections"][kind] = {"label": label, "open": s.get("open", 0), "high": s.get("high", 0),
                                  "by_check": s.get("by_check", {})}

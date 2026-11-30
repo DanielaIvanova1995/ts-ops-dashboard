@@ -61,11 +61,30 @@ the Shopify `TSO` prefix). It only flags when it has cost data for the order's l
 never cause a false "below cost". These are **review** (human) tasks — the fix is to check the product
 price / discount, not an automated write. Lookback window = `order_days` (default 30) in settings.
 
+## Phase 3 — homepage check (`Homepage` tab)
+Checks the live homepage (the shop's primary domain) loads and has content, plus a cheap Claude (Haiku)
+pass that flags anything **expired or out of season for today** — an ended sale, stale seasonal copy, a
+passed delivery cut-off, an old year. Human review tasks (kind='homepage'); never touches the theme.
+
+## Phase 4 — speed check (`Speed` tab)
+Measures **Core Web Vitals** via Google PageSpeed Insights on the homepage + the all-products page, and
+flags a low performance score, slow LCP, or high CLS, each linking to the full report. Human review
+tasks (kind='speed'); read-only. **Needs a free `PAGESPEED_API_KEY`** (Google Cloud → enable PageSpeed
+Insights API → create key → set it in Render env): without a key the shared quota 429s and the scan
+reports an error rather than measuring. Thresholds (`perf_min`, `lcp_max`, `cls_max`) are in settings.
+
+## Daily digest
+`/site/digest` returns open/high counts across Products, Orders, Homepage and Speed — shown as the
+"Site at a glance" strip at the top of the hub. On-demand only (no auto-email yet).
+
 ## How it's wired (for maintenance)
 - `site_health.py` — the product check engine: `scan(limit)` fetches products from the Shopify Admin
   API and runs the rule checks; `check_product(p)` is the per-product logic.
 - `site_health_orders.py` — the order check engine: `scan_orders(days, limit)` fetches recent paid
   orders; `check_order(o)` is the per-order below-cost / low-margin logic.
+- `site_health_homepage.py` — homepage check (`scan_homepage`); `site_health_speed.py` — speed check
+  (`scan_speed`, PageSpeed Insights). Endpoints: `/site/{orders,homepage,speed}/scan` (+ `-status`),
+  `/site/digest`. All share the kind-aware `site_task_*` store and the one hub page (tab per kind).
 - `supabase_db.py` — `site_task_sync(...)` reconciles one entity's findings into tasks (open / close /
   leave-dismissed); `site_tasks_list`, `site_task_set_status`, `site_tasks_summary` for the hub.
 - API endpoints + the `products/*` webhook + the hub's **Site Health** tab are added next (still dormant).
