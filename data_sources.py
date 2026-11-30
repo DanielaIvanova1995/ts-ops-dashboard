@@ -4778,6 +4778,24 @@ def order_overbilled(order_item_id, sell, lo, token: str | None = None) -> dict 
     return None
 
 
+def order_invoice_subitems(order_item_id, token: str | None = None) -> list:
+    """Every invoice subitem on an order → [{sub_id, invoice_no, total}]. invoice_no is the subitem
+    name. Used to cross-reference the line items of ALL invoices on an order (double-charge detail)."""
+    data = _monday_gql('query($i:[ID!]){items(ids:$i){subitems{id name '
+                       'column_values(ids:["numbers4"]){text}}}}', {"i": [str(order_item_id)]}, token)
+    subs = (((data.get("items") or [{}])[0]).get("subitems") or [])
+    out = []
+    for s in subs:
+        cv = s.get("column_values") or []
+        t = (cv[0].get("text") if cv else "") or ""
+        try:
+            tot = round(float(t.replace(",", "")), 2)
+        except (ValueError, AttributeError):
+            tot = None
+        out.append({"sub_id": str(s.get("id")), "invoice_no": s.get("name"), "total": tot})
+    return out
+
+
 def order_subitem_totals(order_item_id, token: str | None = None) -> list:
     """The totals (numbers4) of every invoice subitem on an order → [float, …]. The authoritative
     list of what's been invoiced against the order (used to reconcile the INV slots)."""
@@ -4792,6 +4810,88 @@ def order_subitem_totals(order_item_id, token: str | None = None) -> list:
             out.append(round(float(t.replace(",", "")), 2))
         except (ValueError, AttributeError):
             pass
+    return out
+
+
+def order_duplicate_lines(order_item_id, order_no=None, token: str | None = None) -> list:
+    """Pinpoint invoice lines that look DOUBLE-CHARGED on an order. Reads EVERY invoice's stored parse
+    on the order (supabase invoice_parse_get) and sums the billed quantity per item across them, then:
+      * if we can match the item to the Shopify order, flag it when total billed qty > quantity ORDERED
+        ('over' — the clear double-charge vs the Shopify order);
+      * if we can't match it (e.g. the invoice line has no SKU), flag it when the same item appears on
+        2+ invoices ('repeated' — softer, 'check this').
+    Returns [{sku, description, invoices:[no,…], billed_qty, ordered_qty, extra_qty, reason}] (most
+    over-billed first), or [] if there's < 2 invoices or not enough parsed data. Delivery/surcharge
+    lines are ignored. Read-only."""
+    try:
+        subs = [s for s in order_invoice_subitems(order_item_id, token) if s.get("sub_id")]
+    except Exception:  # noqa: BLE001
+        return []
+    if len(subs) < 2:
+        return []
+    try:
+        import supabase_db
+    except Exception:  # noqa: BLE001
+        return []
+    try:
+        import invoice_core as _core
+        nk, is_del = _core.norm_code, _core.is_delivery
+        is_sur = getattr(_core, "is_surcharge", lambda x: False)
+    except Exception:  # noqa: BLE001
+        import re as _re
+        nk = lambda s: _re.sub(r"[^a-z0-9]", "", str(s or "").lower())  # noqa: E731
+        is_del = is_sur = lambda s: False  # noqa: E731
+
+    agg = {}                                  # key -> {sku, desc, by_inv:{inv_no: qty}}
+    for s in subs:
+        try:
+            parsed = supabase_db.invoice_parse_get(f"sub:{s['sub_id']}")
+        except Exception:  # noqa: BLE001
+            parsed = None
+        if not parsed:
+            continue
+        inv_no = s.get("invoice_no") or s["sub_id"]
+        for l in (parsed.get("lines") or []):
+            sku, desc = (l.get("sku") or "").strip(), (l.get("description") or "").strip()
+            if is_del(sku) or is_del(desc) or is_sur(sku) or is_sur(desc):
+                continue
+            key = nk(sku) if sku else ("d:" + nk(desc))
+            if not key or key == "d:":
+                continue
+            q = l.get("qty")
+            q = q if isinstance(q, (int, float)) else 1
+            a = agg.setdefault(key, {"sku": sku or None, "desc": desc or None, "by_inv": {}})
+            a["by_inv"][inv_no] = a["by_inv"].get(inv_no, 0) + q
+            a["sku"] = a["sku"] or (sku or None)
+            a["desc"] = a["desc"] or (desc or None)
+
+    ordered = {}                              # Shopify ordered qty per normalised sku
+    try:
+        if order_no:
+            od = fetch_order_by_name_for_check(order_no, token=shopify_products_token())
+            for ol in ((od or {}).get("lines") or []):
+                k = nk(ol.get("sku"))
+                if k:
+                    ordered[k] = ordered.get(k, 0) + (ol.get("qty") or 0)
+    except Exception:  # noqa: BLE001
+        ordered = {}
+
+    out = []
+    for a in agg.values():
+        invs = list(a["by_inv"].keys())
+        billed = sum(a["by_inv"].values())
+        okey = nk(a["sku"]) if a["sku"] else None
+        oqty = ordered.get(okey) if okey else None
+        if oqty is not None:
+            if billed > oqty:
+                out.append({"sku": a["sku"], "description": a["desc"], "invoices": invs,
+                            "billed_qty": billed, "ordered_qty": oqty, "extra_qty": billed - oqty,
+                            "reason": "over"})
+        elif len(invs) >= 2:
+            out.append({"sku": a["sku"], "description": a["desc"], "invoices": invs,
+                        "billed_qty": billed, "ordered_qty": None, "extra_qty": None,
+                        "reason": "repeated"})
+    out.sort(key=lambda d: (d.get("extra_qty") or 0, len(d["invoices"])), reverse=True)
     return out
 
 

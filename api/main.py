@@ -4383,13 +4383,32 @@ def invoice_check(sub_id: str, lo: float | None = None, hi: float | None = None)
     except Exception:  # noqa: BLE001
         over = None
     over_reason = None
+    dup_lines = None
     if over and not is_cn:
         matched = False
         label, action = core.DISCREPANCY_LABEL, "flag"
         over_reason = (f"Possible double-charge: the {over['n']} invoices on this order total "
                        f"£{over['billed']:,.2f} against a sell of £{over['sell']:,.2f} — only a "
-                       f"{over['projected_margin']}% margin. Check all invoices on this order against "
-                       f"each other; it looks like items have been billed more than once.")
+                       f"{over['projected_margin']}% margin.")
+        # Pinpoint WHICH items look double-charged (billed qty > ordered, or the same line on 2+ invoices)
+        try:
+            dup_lines = ds.order_duplicate_lines(inv.get("order_item_id"), inv.get("order_no"))
+        except Exception:  # noqa: BLE001
+            dup_lines = None
+        if dup_lines:
+            bits = []
+            for d in dup_lines[:6]:
+                name = d.get("sku") or d.get("description") or "item"
+                invs = ", ".join(str(x) for x in (d.get("invoices") or []))
+                if d.get("ordered_qty") is not None:
+                    bits.append(f"{name} — ordered {d['ordered_qty']}, billed {d['billed_qty']} "
+                                f"(invoices {invs})")
+                else:
+                    bits.append(f"{name} — on invoices {invs}")
+            over_reason += " Likely charged twice: " + "; ".join(bits) + "."
+        else:
+            over_reason += (" Check all invoices on this order against each other; it looks like items "
+                            "have been billed more than once.")
 
     def _line_out(l):
         o = {k: v for k, v in l.items() if k != "issues" and not k.startswith("_")}
@@ -4401,7 +4420,7 @@ def invoice_check(sub_id: str, lo: float | None = None, hi: float | None = None)
             "lines": [_line_out(l) for l in (res.get("lines") or [])],
             "verdict": core.verdict(res), "margin": inv.get("order_margin_live"),
             "supplier": sup, "invoice_no": inv.get("invoice_no"), "order_no": inv.get("order_no"),
-            "total": parsed.get("total"), "over_invoiced": over,
+            "total": parsed.get("total"), "over_invoiced": over, "duplicate_lines": dup_lines,
             "suggested_action": action, "suggested_label": label,
             "discrepancy_reason": over_reason or (None if matched else core.discrepancy_reason(res))})
 
