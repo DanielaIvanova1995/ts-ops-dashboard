@@ -681,6 +681,81 @@ function ManualPaymentsToRemit({ jsonFetch, onNotice }) {
 // what's due, the credit headroom per supplier, a prepared oldest-first pay plan, and a nudge to
 // approve invoices that are already due but not yet in QuickBooks. Read-only radar; paying still
 // goes through the saved-statement pay flow (the "Open to pay" button jumps to it).
+// Concise per-supplier ticksheet (reads /recon/ticksheet): who needs paying, last payment, last
+// reconciled statement total vs credit (credit notes + limit/headroom). Tick suppliers off as you pay
+// them — ticks persist in this browser.
+function SupplierTicksheet({ jsonFetch, onNotice }) {
+  const [rows, setRows] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [ticked, setTicked] = useState({});
+  const TICK_KEY = "recon_ticksheet_ticked";
+  const fD = (d) => { if (!d) return "—"; const x = new Date(String(d).slice(0, 10) + "T00:00:00"); return isNaN(x) ? String(d) : x.toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "2-digit" }); };
+
+  useEffect(() => { try { setTicked(JSON.parse(localStorage.getItem(TICK_KEY) || "{}")); } catch {} }, []);
+  const load = useCallback(async () => {
+    setLoading(true);
+    try { const r = await jsonFetch("/recon/ticksheet"); const d = await r.json(); setRows(d.rows || []); }
+    catch (e) { onNotice && onNotice({ kind: "warn", text: "Couldn't load the ticksheet." }); }
+    finally { setLoading(false); }
+  }, [jsonFetch, onNotice]);
+  useEffect(() => { load(); }, [load]);
+
+  function toggle(id) {
+    setTicked((m) => { const n = { ...m, [id]: !m[id] }; try { localStorage.setItem(TICK_KEY, JSON.stringify(n)); } catch {} return n; });
+  }
+  function clearTicks() { setTicked({}); try { localStorage.removeItem(TICK_KEY); } catch {} }
+
+  const needCount = (rows || []).filter((r) => r.need_paying).length;
+  const th = { padding: "6px 8px" };
+  const thr = { padding: "6px 8px", textAlign: "right" };
+  return (
+    <div className="card" style={{ padding: "14px 16px" }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", marginBottom: 10 }}>
+        <div className="tool-label" style={{ margin: 0 }}>✅ Supplier ticksheet</div>
+        {rows && <span className="sub"><b>{needCount}</b> need paying · {rows.length} suppliers</span>}
+        <span style={{ flex: 1 }} />
+        <button className="btn ghost" onClick={clearTicks}>Clear ticks</button>
+        <button className="btn ghost" onClick={load}>Refresh</button>
+      </div>
+      {loading && !rows ? <div className="sub">Loading…</div>
+        : !rows || rows.length === 0 ? <div className="sub">Nothing to show.</div>
+          : (
+            <div style={{ overflowX: "auto" }}>
+              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
+                <thead>
+                  <tr style={{ textAlign: "left", borderBottom: "1px solid rgba(127,127,127,0.3)" }}>
+                    <th style={th}>✓</th><th style={th}>Supplier</th><th style={thr}>Need paying</th>
+                    <th style={th}>Last payment</th><th style={th}>Last statement</th>
+                    <th style={thr}>Stmt total</th><th style={thr}>Credit notes</th><th style={thr}>Limit / left</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.map((r) => {
+                    const id = String(r.vendor_id || r.supplier);
+                    const on = !!ticked[id];
+                    return (
+                      <tr key={id} style={{ borderBottom: "1px solid rgba(127,127,127,0.12)", opacity: on ? 0.5 : 1 }}>
+                        <td style={th}><input type="checkbox" checked={on} onChange={() => toggle(id)} /></td>
+                        <td style={{ ...th, fontWeight: 600, textDecoration: on ? "line-through" : "none" }}>{r.supplier}</td>
+                        <td style={{ ...thr, color: r.need_paying ? "#b22828" : "#5a6068", fontWeight: r.need_paying ? 700 : 400 }}>
+                          {r.need_paying ? money(r.outstanding) : "—"}{r.overdue ? <span className="sub"> ({money(r.overdue)} od)</span> : null}
+                        </td>
+                        <td style={th}>{fD(r.last_payment_date)}</td>
+                        <td style={th}>{r.reconciled_at ? fD(r.statement_date || r.reconciled_at) : "—"}</td>
+                        <td style={thr}>{r.statement_total != null ? money(r.statement_total) : "—"}</td>
+                        <td style={{ ...thr, color: r.credit_notes ? "#245c34" : "#5a6068" }}>{r.credit_notes ? money(r.credit_notes) : "—"}</td>
+                        <td style={thr}>{r.credit_limit != null ? <>{money(r.credit_limit)}{r.available != null ? <span className="sub"> / {money(r.available)}</span> : null}</> : "—"}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+    </div>
+  );
+}
+
 function UpcomingPayments({ jsonFetch, saved, openSaved, onNotice, needPin, vendors, reloadKey }) {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -1346,6 +1421,7 @@ export default function Recon() {
         <div className="subnav" style={{ display: "flex", gap: 8, marginBottom: 12, flexWrap: "wrap" }}>
           <button className={`btn ${tab === "upcoming" ? "primary" : "ghost"}`} onClick={() => setTab("upcoming")}>💷 Upcoming payments</button>
           <button className={`btn ${tab === "reconcile" ? "primary" : "ghost"}`} onClick={() => setTab("reconcile")}>📄 Reconcile &amp; pay</button>
+          <button className={`btn ${tab === "ticksheet" ? "primary" : "ghost"}`} onClick={() => setTab("ticksheet")}>✅ Ticksheet</button>
         </div>
       )}
 
@@ -1355,6 +1431,12 @@ export default function Recon() {
         !needPin && qb && qb.qbo_connected !== false
           ? <UpcomingPayments jsonFetch={jsonFetch} saved={saved} openSaved={(key) => { setTab("reconcile"); openSaved(key); }} onNotice={setNotice} needPin={needPin} vendors={vendors} reloadKey={payNonce} />
           : <div className="sub">{qb && qb.qbo_connected === false ? "Connect QuickBooks above to see the payments plan." : "Loading…"}</div>
+      )}
+
+      {tab === "ticksheet" && (
+        !needPin && qb && qb.qbo_connected !== false
+          ? <SupplierTicksheet jsonFetch={jsonFetch} onNotice={setNotice} />
+          : <div className="sub">{qb && qb.qbo_connected === false ? "Connect QuickBooks above to see the ticksheet." : "Loading…"}</div>
       )}
 
       {tab === "reconcile" && <>

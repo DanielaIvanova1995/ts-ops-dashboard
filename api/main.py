@@ -2210,14 +2210,24 @@ def recon_upcoming(due_window: int = 14):
         hidden_ids = set()
     # When each supplier's statement was last reconciled (+ the statement's own date), from the saved
     # reconciliations — so the planner can show how current our picture of this supplier is.
+    import recon_core as rc
     recon_by_vid, recon_by_name = {}, {}
+    paid_inv_by_vid: dict[str, set] = {}      # invoices a USED statement has already paid (to hide)
     try:
         for s in (ds.recon_load_all() or {}).values():
+            sup_name = s.get("vendor_name") or s.get("supplier")
             info = {"reconciled_at": (s.get("saved_at") or "")[:10] or None,
-                    "statement_date": (s.get("statement_date") or "")[:10] or None}
-            if s.get("vid"):
-                recon_by_vid[str(s["vid"])] = info
-            nkey = core.norm_code(s.get("vendor_name") or s.get("supplier"))
+                    "statement_date": (s.get("statement_date") or "")[:10] or None,
+                    "statement_total": s.get("stmt_total"),
+                    "credit_notes": round(sum(abs(float(c.get("amount") or 0))
+                                              for c in (s.get("credits") or [])), 2) or 0.0}
+            vidk = str(s.get("vid") or "")
+            if vidk:
+                recon_by_vid[vidk] = info
+                paid = {rc.norm_inv_no(r.get("invoice"), sup_name) for r in (s.get("rows") or [])
+                        if (r.get("status") or "") == "paid"}
+                paid_inv_by_vid[vidk] = {x for x in paid if x}
+            nkey = core.norm_code(sup_name)
             if nkey:
                 recon_by_name.setdefault(nkey, info)
     except Exception:  # noqa: BLE001
@@ -2244,7 +2254,15 @@ def recon_upcoming(due_window: int = 14):
     for b in bills:
         vid = b.get("vendor_id") or ""
         g = groups.setdefault(vid, {"vendor_id": vid, "vendor_name": b.get("vendor_name") or "",
-                                    "bills": []})
+                                    "bills": [], "hidden_paid": 0})
+        # Hide invoices a USED/reconciled statement has already paid, even if QB still shows the bill
+        # open (paid on-account / not yet applied per-bill). Daniela 2026-12-02: don't plan to re-pay them.
+        paidset = paid_inv_by_vid.get(vid)
+        if paidset:
+            bk = rc.norm_inv_no(b.get("doc_no"), g["vendor_name"] or b.get("vendor_name"))
+            if bk and bk in paidset:
+                g["hidden_paid"] = g.get("hidden_paid", 0) + 1
+                continue
         bal = float(b.get("balance") or 0)
         due = b.get("due")
         d2 = _days_to(due)
@@ -2260,6 +2278,8 @@ def recon_upcoming(due_window: int = 14):
     n_bills = 0
     for vid, g in groups.items():
         gb = g["bills"]
+        if not gb:
+            continue              # every bill hidden as already paid on a used statement
         gb.sort(key=lambda x: (0 if x["overdue"] else 1,
                                x["due"] or x["date"] or "9999"))   # overdue first, then earliest due
         gross_outstanding = round(sum(x["balance"] for x in gb), 2)
@@ -2297,6 +2317,8 @@ def recon_upcoming(due_window: int = 14):
             "paid_on_account": on_account, "credit_limit": limit, "available": available,
             "over_limit": over_limit, "near_limit": near_limit,
             "reconciled_at": rec.get("reconciled_at"), "statement_date": rec.get("statement_date"),
+            "statement_total": rec.get("statement_total"), "credit_notes": rec.get("credit_notes"),
+            "already_paid_hidden": g.get("hidden_paid", 0),
             "last_payment_date": last_pay.get(str(vid)) or None,
             "overdue_total": overdue_total, "due7_total": due7_total, "due_window_total": duewin_total,
             "n_bills": len(gb), "bills": gb, "cadence": cadence,
@@ -2353,11 +2375,74 @@ def recon_upcoming(due_window: int = 14):
             "n_near_limit": sum(1 for s in suppliers if s["near_limit"]),
             "to_approve_total": round(to_approve_total, 2), "n_to_approve": len(to_approve),
             "manual_open_total": manual_open_total, "n_hidden": len(hidden_rows),
+            "n_paid_hidden": sum(g.get("hidden_paid", 0) for g in groups.values()),
         },
         "suppliers": suppliers,
         "hidden": hidden_rows,
         "to_approve": to_approve[:60],
     }
+
+
+@app.get("/recon/ticksheet", dependencies=[Depends(require_key_or_statements)])
+def recon_ticksheet():
+    """Concise per-supplier payments ticksheet: who needs paying, their last payment, and the last
+    reconciled statement TOTAL vs CREDIT (credit notes held + credit limit/headroom). Read-only.
+    Covers suppliers with open bills PLUS any with a saved reconciliation (even if nothing's owed)."""
+    import invoice_core as core
+    up = recon_upcoming()
+    rows, seen = [], set()
+
+    def _row(s):
+        return {
+            "vendor_id": s.get("vendor_id"), "supplier": s.get("vendor_name"),
+            "outstanding": s.get("outstanding", 0.0), "overdue": s.get("overdue_total", 0.0),
+            "need_paying": bool((s.get("outstanding") or 0) > 0.005),
+            "last_payment_date": s.get("last_payment_date"),
+            "reconciled_at": s.get("reconciled_at"), "statement_date": s.get("statement_date"),
+            "statement_total": s.get("statement_total"), "credit_notes": s.get("credit_notes"),
+            "credit_limit": s.get("credit_limit"), "available": s.get("available"),
+        }
+    for s in up.get("suppliers", []):
+        seen.add(str(s.get("vendor_id")))
+        rows.append(_row(s))
+
+    # Reconciled suppliers with NO open bills (nothing owed) — still list them with their last statement.
+    try:
+        last_pay = ds.qbo_last_payment_dates()
+    except Exception:  # noqa: BLE001
+        last_pay = {}
+    try:
+        lim_raw = ds.fetch_supplier_credit_limits() or {}
+    except Exception:  # noqa: BLE001
+        lim_raw = {}
+    lim_by_norm = {core.norm_code(nm): lim for nm, lim in lim_raw.items() if core.norm_code(nm)}
+    try:
+        for s in (ds.recon_load_all() or {}).values():
+            vid = str(s.get("vid") or "")
+            if not vid or vid in seen:
+                continue
+            seen.add(vid)
+            name = s.get("vendor_name") or s.get("supplier") or ""
+            lim = lim_by_norm.get(core.norm_code(name))
+            rows.append({
+                "vendor_id": vid, "supplier": name,
+                "outstanding": 0.0, "overdue": 0.0, "need_paying": False,
+                "last_payment_date": last_pay.get(vid) or None,
+                "reconciled_at": (s.get("saved_at") or "")[:10] or None,
+                "statement_date": (s.get("statement_date") or "")[:10] or None,
+                "statement_total": s.get("stmt_total"),
+                "credit_notes": round(sum(abs(float(c.get("amount") or 0))
+                                          for c in (s.get("credits") or [])), 2) or 0.0,
+                "credit_limit": lim,
+                "available": (round(lim, 2) if isinstance(lim, (int, float)) else None),
+            })
+    except Exception:  # noqa: BLE001
+        pass
+
+    rows.sort(key=lambda r: (0 if r["need_paying"] else 1, -(r["outstanding"] or 0),
+                             (r["supplier"] or "").lower()))
+    return {"ok": True, "generated_at": _dt.datetime.now().isoformat(timespec="seconds"),
+            "rows": rows, "n": len(rows), "n_need_paying": sum(1 for r in rows if r["need_paying"])}
 
 
 _UPCOMING_HIDDEN_KEY = "upcoming_hidden"
