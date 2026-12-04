@@ -266,7 +266,8 @@ def _norm_no(s: str) -> str:
 def run_import(folders: list[str] | None = None, dry_run: bool = False,
                limit_per_folder: int = 40, mailbox: str | None = None,
                archive_folder_id: str | None = None, since_days: int | None = None,
-               max_total: int | None = None, should_cancel=None) -> dict:
+               max_total: int | None = None, should_cancel=None,
+               restore_archived: bool = True, restore_limit: int = 50) -> dict:
     """Scan the invoice folders and import each new invoice as a Monday subitem.
 
     folders: folder NAMES to scan (defaults to all Inbox/Suppliers subfolders).
@@ -309,6 +310,20 @@ def run_import(folders: list[str] | None = None, dry_run: bool = False,
             archive_folder_id = ds.find_or_create_mail_folder(mailbox, DEFAULT_ARCHIVE_FOLDER, token)
         except Exception:  # noqa: BLE001
             archive_folder_id = None
+
+    # Before scanning (live runs), bring back any ARCHIVED order that has an invoice waiting to import
+    # against it — otherwise that invoice can never match the live board and sits in the inbox forever
+    # (Daniela 2026-12-04). Targeted: restore_archived_orders only un-archives orders named in the
+    # failed-import log. The failed emails stay in the inbox and a failed row isn't 'seen', so they
+    # auto-retry THIS run and now match the restored order. Bounded; never blocks the scan.
+    if not dry_run and restore_archived:
+        try:
+            rr = restore_archived_orders(limit=restore_limit)
+            summary["restored_orders"] = rr.get("restored", 0)
+            summary["restore"] = {k: rr.get(k) for k in
+                                  ("failed_pos", "restored", "already_live", "not_found", "failed")}
+        except Exception as e:  # noqa: BLE001
+            summary["restore_error"] = str(e)[:160]
 
     handled = 0
     for fol in folders_resolved:
