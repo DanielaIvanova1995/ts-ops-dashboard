@@ -17,8 +17,8 @@ def norm_code(s):
 
 def norm_inv_no(inv, supplier=None):
     """Per-supplier invoice-number normalisation for statement ↔ QuickBooks matching (copied from
-    app.py _norm_inv_no): strip an LPD 'NN/' prefix, a leading 'I' before digits (PJH), leading
-    zeros for Eurocell/Toolbank, and reduce PJH to significant digits. Applied to BOTH sides."""
+    app.py _norm_inv_no): strip an LPD 'NN/' prefix, a leading 'I' before digits (PJH), LEADING ZEROS
+    (any supplier), and reduce PJH to significant digits. Applied to BOTH sides."""
     inv = re.sub(r"^\s*\d{1,3}\s*/\s*", "", str(inv or ""))
     s = norm_code(inv)
     if not s:
@@ -26,8 +26,10 @@ def norm_inv_no(inv, supplier=None):
     key = norm_code(supplier) if supplier else ""
     if s[:1] == "i" and s[1:2].isdigit():
         s = s[1:]
-    if key.startswith("eurocell") or key.startswith("toolbank"):
-        s = s.lstrip("0") or s
+    # Leading zeros are formatting, not identity — strip them for EVERY supplier so a statement's
+    # '6036010' matches Monday/QuickBooks' '06036010' (Daniela 2026-12-07). Symmetric (applied to both
+    # sides in reconcile), so it can't create a false match; was Eurocell/Toolbank only before.
+    s = s.lstrip("0") or s
     if key.startswith("pjh"):
         s = re.sub(r"[^0-9]", "", s).lstrip("0") or s
     return s

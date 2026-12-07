@@ -6706,12 +6706,17 @@ def subitems_bill_details(names, token=None) -> dict:
 
 def qbo_bill_exists(doc_number) -> bool:
     """True if a QuickBooks Bill with this DocNumber already exists — the duplicate guard before
-    creating a bill (so re-approving, or a bill Make already made, never double-creates)."""
-    doc = str(doc_number or "").strip().replace("'", "\\'")
+    creating a bill (so re-approving, or a bill Make already made, never double-creates). Tolerant of a
+    leading-zero difference (e.g. '6036010' vs '06036010') so it never creates a duplicate just because
+    the zero-padding differs between the statement and QuickBooks (Daniela 2026-12-07)."""
+    doc = str(doc_number or "").strip()
     if not doc:
         return False
+    core = doc.lstrip("0") or doc
+    cands = {doc, core, "0" + core, "00" + core}
+    inlist = ",".join("'" + c.replace("'", "\\'") + "'" for c in cands if c)
     try:
-        r = qbo_query(f"select Id from Bill where DocNumber = '{doc}' MAXRESULTS 1")
+        r = qbo_query(f"select Id from Bill where DocNumber in ({inlist}) MAXRESULTS 1")
         return bool(r.get("Bill"))
     except Exception:  # noqa: BLE001
         return False
