@@ -70,6 +70,56 @@ function PayPanel({ r, jsonFetch, onNotice, onPaid }) {
   const [remitTo, setRemitTo] = useState("");
   const [paying, setPaying] = useState(false);
   const [remitting, setRemitting] = useState(false);
+  const [snotes, setSnotes] = useState({});        // {invoice_no: {note, on_monday, at}} follow-up notes
+  const [overdueOnly, setOverdueOnly] = useState(false);
+  const [phDrafting, setPhDrafting] = useState(false);
+  const [phPreview, setPhPreview] = useState(null);
+
+  useEffect(() => {
+    if (!r.vendor_id) return;
+    jsonFetch(`/recon/notes?vendor_id=${encodeURIComponent(r.vendor_id)}`)
+      .then((x) => x.json()).then((d) => setSnotes(d.notes || {})).catch(() => {});
+  }, [r, jsonFetch]);
+
+  async function saveNote(inv, note, onMonday) {
+    const t = (note || "").trim();
+    setSnotes((m) => { const n = { ...m }; if (t) n[inv] = { ...(n[inv] || {}), note: t, on_monday: onMonday }; else delete n[inv]; return n; });
+    try {
+      await jsonFetch("/recon/note", { method: "POST", body: JSON.stringify({ vendor_id: r.vendor_id, invoice_no: inv, note: t, on_monday: onMonday || "" }) });
+    } catch (e) { /* non-fatal */ }
+  }
+
+  async function draftPayingHolding() {
+    const od = (x) => x._od || x.overdue;
+    const paySel = selLines.filter((l) => !overdueOnly || od(l));
+    const paying = paySel.map((l) => ({ invoice: l.inv, amount: l.amt, date: l.inv_date }));
+    const heldReady = lines.filter((l) => !sel.has(l.bill_id) && (!overdueOnly || od(l)));
+    const missingRows = (r.rows || [])
+      .filter((x) => (x.status === "missing") && (x.invoice || x.inv))
+      .map((x) => ({ invoice: x.invoice || x.inv, amount: (x.amount != null ? x.amount : x.amt), date: x.inv_date || x.date, overdue: x.overdue }))
+      .filter((x) => !overdueOnly || x.overdue);
+    const holding = [
+      ...heldReady.map((l) => ({ invoice: l.inv, amount: l.amt, date: l.inv_date, _kind: "held" })),
+      ...missingRows.map((x) => ({ ...x, _kind: "missing" })),
+    ].map((x) => ({ invoice: x.invoice, amount: x.amount, date: x.date,
+      reason: (snotes[x.invoice] && snotes[x.invoice].note)
+        || (x._kind === "missing" ? "On your statement but we have no record of it yet — please send a copy." : "On query — holding payment until it's resolved.") }));
+    if (!paying.length && !holding.length) { onNotice({ kind: "warn", text: "Nothing to include — tick what you're paying." }); return; }
+    setPhDrafting(true);
+    try {
+      const res = await jsonFetch("/recon/discrepancy-email", { method: "POST", body: JSON.stringify({
+        supplier: r.vendor_name || r.supplier, vendor_id: r.vendor_id, to_email: remitTo.trim(),
+        statement_date: r.statement_date || "", paying, holding }) });
+      const d = await res.json();
+      if (res.ok && d.ok) {
+        setPhPreview(d.body);
+        onNotice({ kind: "ok", text: d.draft_link
+          ? `Drafted in accounts@ Drafts${d.to_email ? ` to ${d.to_email}` : ""} — review & send it there.`
+          : "Draft ready below to copy (add the supplier email to draft it in Outlook automatically)." });
+      } else onNotice({ kind: "warn", text: d.detail || "Couldn’t build the draft." });
+    } catch (e) { if (String(e.message) !== "unauthorised") onNotice({ kind: "warn", text: String(e.message || e) }); }
+    finally { setPhDrafting(false); }
+  }
 
   useEffect(() => {
     setSel(new Set((r.pay_lines || []).map((l) => l.bill_id)));
@@ -202,7 +252,7 @@ function PayPanel({ r, jsonFetch, onNotice, onPaid }) {
             checked={lines.length > 0 && sel.size === lines.length}
             ref={(el) => { if (el) el.indeterminate = sel.size > 0 && sel.size < lines.length; }}
             onChange={() => setSel(sel.size === lines.length ? new Set() : new Set(lines.map((l) => l.bill_id)))} /></th>
-          <th>Invoice</th><th>Inv date</th><th>Due</th><th className="num">Amount</th></tr></thead>
+          <th>Invoice</th><th>Inv date</th><th>Due</th><th className="num">Amount</th><th>Note / follow-up</th></tr></thead>
         <tbody>
           {lines.map((l) => (
             <tr key={l.bill_id} className={l._od ? "od" : ""}>
@@ -211,6 +261,10 @@ function PayPanel({ r, jsonFetch, onNotice, onPaid }) {
               <td className="sub">{l.inv_date || "—"}</td>
               <td className="sub">{l.due_date || "—"}</td>
               <td className="num">{money(l.amt)}</td>
+              <td><input className="search" style={{ width: "100%", minWidth: 140, fontSize: 12 }}
+                value={(snotes[l.inv] || {}).note || ""} placeholder="note / follow-up"
+                onChange={(e) => setSnotes((m) => ({ ...m, [l.inv]: { ...(m[l.inv] || {}), note: e.target.value } }))}
+                onBlur={(e) => saveNote(l.inv, e.target.value, l._od ? "ready (overdue)" : "ready")} /></td>
             </tr>
           ))}
         </tbody>
@@ -257,6 +311,19 @@ function PayPanel({ r, jsonFetch, onNotice, onPaid }) {
         <input className="search" style={{ maxWidth: 300, flex: "none" }} value={remitTo} onChange={(e) => setRemitTo(e.target.value)} placeholder="Supplier accounts email (for the remittance)" />
         <button className="btn" onClick={draftRemit} disabled={remitting}>{remitting ? "…" : "Email remittance"}</button>
       </div>
+      <div className="pay-ctl">
+        <label className="sub" style={{ display: "flex", alignItems: "center", gap: 6 }}>
+          <input type="checkbox" checked={overdueOnly} onChange={(e) => setOverdueOnly(e.target.checked)} /> overdue only
+        </label>
+        <button className="btn" onClick={draftPayingHolding} disabled={phDrafting}
+          title="Draft a supplier email: what you're paying now + what you're holding and why (ticked = paying, unticked + missing = holding)">
+          {phDrafting ? "…" : "📧 Draft: paying + holding"}
+        </button>
+        <span className="sub">uses the supplier email above; reasons come from each line's note</span>
+      </div>
+      {phPreview ? (
+        <pre className="sub" style={{ whiteSpace: "pre-wrap", wordBreak: "break-word", marginTop: 6, maxHeight: 240, overflow: "auto", border: "1px solid rgba(127,127,127,0.3)", borderRadius: 8, padding: 10 }}>{phPreview}</pre>
+      ) : null}
       <div className="sub" style={{ marginTop: 6 }}>Credit notes aren’t written to QuickBooks (no API) — apply them against the bill in QuickBooks by hand. They’re only marked “used” here when you Mark paid in QuickBooks, so emailing a remittance leaves them in play. The remittance is emailed direct to the supplier (saved to Sent); you still get the PDF.</div>
     </div>
   );
@@ -280,7 +347,18 @@ function MissingPanel({ r, jsonFetch, onNotice }) {
   const [email, setEmail] = useState("");
   const [drafting, setDrafting] = useState(false);
   const [preview, setPreview] = useState(null);
+  const [mnotes, setMnotes] = useState({});
   useEffect(() => { setSel(new Set(missing.map((_, i) => i))); setPreview(null); }, [r]);  // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!r.vendor_id) return;
+    jsonFetch(`/recon/notes?vendor_id=${encodeURIComponent(r.vendor_id)}`)
+      .then((x) => x.json()).then((d) => setMnotes(d.notes || {})).catch(() => {});
+  }, [r, jsonFetch]);
+  async function saveNote(inv, note) {
+    const t = (note || "").trim();
+    setMnotes((m) => { const n = { ...m }; if (t) n[inv] = { ...(n[inv] || {}), note: t }; else delete n[inv]; return n; });
+    try { await jsonFetch("/recon/note", { method: "POST", body: JSON.stringify({ vendor_id: r.vendor_id, invoice_no: inv, note: t, on_monday: "not on our system (statement only)" }) }); } catch (e) { /* non-fatal */ }
+  }
   if (!missing.length) return null;
   function toggle(i) { setSel((s) => { const n = new Set(s); n.has(i) ? n.delete(i) : n.add(i); return n; }); }
   const chosen = missing.filter((_, i) => sel.has(i));
@@ -321,7 +399,7 @@ function MissingPanel({ r, jsonFetch, onNotice }) {
             checked={missing.length > 0 && sel.size === missing.length}
             ref={(el) => { if (el) el.indeterminate = sel.size > 0 && sel.size < missing.length; }}
             onChange={() => setSel(sel.size === missing.length ? new Set() : new Set(missing.map((_, i) => i)))} /></th>
-          <th>Invoice</th><th>Order</th><th>Date</th><th className="num">Amount</th></tr></thead>
+          <th>Invoice</th><th>Order</th><th>Date</th><th className="num">Amount</th><th>Note / follow-up</th></tr></thead>
         <tbody>
           {missing.map((x, i) => (
             <tr key={i}>
@@ -330,6 +408,10 @@ function MissingPanel({ r, jsonFetch, onNotice }) {
               <td className="sub">{x.order || "—"}</td>
               <td className="sub">{x.inv_date || "—"}</td>
               <td className="num">{money(x.amount)}</td>
+              <td><input className="search" style={{ width: "100%", minWidth: 140, fontSize: 12 }}
+                value={(mnotes[x.invoice] || {}).note || ""} placeholder="note / follow-up"
+                onChange={(e) => setMnotes((m) => ({ ...m, [x.invoice]: { ...(m[x.invoice] || {}), note: e.target.value } }))}
+                onBlur={(e) => saveNote(x.invoice, e.target.value)} /></td>
             </tr>
           ))}
         </tbody>

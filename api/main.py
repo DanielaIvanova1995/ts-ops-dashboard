@@ -4127,6 +4127,122 @@ def recon_query_missing(body: QueryMissingIn):
             "subject": subject, "body": body_txt, "n": len(lines), "total": total}
 
 
+# ---- Statement notes + paying/holding draft (Daniela 2026-12-07) --------------------------------
+def _recon_notes_get(vendor_id: str) -> dict:
+    """Per-invoice notes for a supplier's statement recon, kept in app_config (no new table).
+    {invoice_no: {note, on_monday, at}}."""
+    import supabase_db
+    try:
+        return supabase_db.config_get(f"recon_notes:{vendor_id}") or {}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+class ReconNoteIn(BaseModel):
+    vendor_id: str = ""
+    invoice_no: str
+    note: str = ""
+    on_monday: str = ""        # a snapshot of what the line shows on Monday/QB (ready/paid/missing/…)
+
+
+@app.get("/recon/notes", dependencies=[Depends(require_statements_key)])
+def recon_notes_get(vendor_id: str = ""):
+    """All saved statement notes for a supplier (keyed by invoice number)."""
+    return {"ok": True, "notes": _recon_notes_get(vendor_id)}
+
+
+@app.post("/recon/note", dependencies=[Depends(require_statements_key)])
+def recon_note_set(body: ReconNoteIn):
+    """Save (or clear, if empty) a follow-up note against one invoice on a statement — records what's
+    on Monday now plus your own note. Stored shared so it sticks across sessions."""
+    import supabase_db
+    inv = (body.invoice_no or "").strip()
+    if not inv:
+        raise HTTPException(status_code=400, detail="invoice_no is required")
+    cur = _recon_notes_get(body.vendor_id)
+    note = (body.note or "").strip()
+    if note:
+        cur[inv] = {"note": note[:1000], "on_monday": (body.on_monday or "")[:160],
+                    "at": _dt.datetime.now().isoformat(timespec="seconds")}
+    else:
+        cur.pop(inv, None)
+    try:
+        supabase_db.config_set(f"recon_notes:{body.vendor_id}", cur)
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(status_code=502, detail=f"Couldn't save the note: {str(e)[:160]}")
+    return {"ok": True, "notes": cur}
+
+
+class PaymentNoteIn(BaseModel):
+    supplier: str = ""
+    vendor_id: str = ""
+    to_email: str = ""
+    statement_date: str = ""
+    paying: list[dict] = []    # [{invoice, amount, date?}]
+    holding: list[dict] = []   # [{invoice, amount, reason?, date?}]
+
+
+@app.post("/recon/discrepancy-email", dependencies=[Depends(require_statements_key)])
+def recon_discrepancy_email(body: PaymentNoteIn):
+    """Draft a supplier email that sets out what we're PAYING now and what we're HOLDING (with the
+    reason for each), so the supplier knows why some invoices are settled and others aren't. Never
+    auto-sent — lands in accounts@ Drafts for review. Returns the draft link + the text to copy."""
+    paying = [l for l in (body.paying or []) if (l.get("invoice") or "").strip()]
+    holding = [l for l in (body.holding or []) if (l.get("invoice") or "").strip()]
+    if not paying and not holding:
+        return {"ok": False, "detail": "Nothing selected to include."}
+    sup = (body.supplier or "the supplier").strip()
+    stmt = (body.statement_date or "").strip()
+
+    def _amt(l):
+        try:
+            return float(l.get("amount") or 0)
+        except (TypeError, ValueError):
+            return 0.0
+
+    pay_total = round(sum(_amt(l) for l in paying), 2)
+    hold_total = round(sum(_amt(l) for l in holding), 2)
+
+    def _row(l, reason=False):
+        inv = (l.get("invoice") or "").strip()
+        dt = (l.get("date") or "").strip()
+        bits = [f"  • {inv}"]
+        if dt:
+            bits.append(dt)
+        bits.append(f"£{_amt(l):,.2f}")
+        line = "   ".join(bits)
+        if reason and (l.get("reason") or "").strip():
+            line += f"\n      — {l['reason'].strip()}"
+        return line
+
+    parts = ["Hi,\n",
+             f"We're working through your statement{f' dated {stmt}' if stmt else ''}. Here's what "
+             "we're settling now and what we're holding pending a query, so you have the full "
+             "picture:\n"]
+    if paying:
+        parts.append(f"PAYING NOW ({len(paying)} invoice(s) — £{pay_total:,.2f}):")
+        parts.append("\n".join(_row(l) for l in paying) + "\n")
+    if holding:
+        parts.append(f"ON HOLD PENDING QUERY ({len(holding)} invoice(s) — £{hold_total:,.2f}):")
+        parts.append("\n".join(_row(l, reason=True) for l in holding) + "\n")
+        parts.append("We'll release the held items as soon as each query is resolved (a corrected "
+                     "invoice or a credit note where applicable).\n")
+    parts.append("Please let us know if anything here looks wrong at your end.\n\n"
+                 "Many thanks,\nTrade Superstore Online\nAccounts")
+    body_txt = "\n".join(parts)
+    subject = f"Payment update — {sup} statement" + (f" dated {stmt}" if stmt else "")
+    draft_link = None
+    if (body.to_email or "").strip():
+        try:
+            draft_link = ds.create_supplier_draft(_ACCOUNTS_MAILBOX, body.to_email.strip(),
+                                                  subject, body_txt)
+        except Exception:  # noqa: BLE001
+            draft_link = None
+    return {"ok": True, "draft_link": draft_link, "to_email": (body.to_email or "").strip(),
+            "subject": subject, "body": body_txt, "pay_total": pay_total, "hold_total": hold_total,
+            "n_pay": len(paying), "n_hold": len(holding)}
+
+
 # ---- Invoice checker (Phase A: list Needs-Review invoices → 3-way check → verdict) --------------
 _NEEDS_REVIEW_LABEL = 3   # Subitems board "Payment Status" = Needs Review
 _DISCREPANCY_LABEL = 4    # Subitems board "Payment Status" = Discrepancy (flagged/queried)
