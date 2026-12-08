@@ -486,14 +486,19 @@ def _handle_pdf(mailbox, msg, folder_name, a, i, n_pdfs, dry_run, summary, token
     # other merchants print their OWN ref (captured as po_number) rather than our order number, so the
     # only reliable link is the delivery address. Conservative: only auto-attach on a single confident
     # match (postcode + supplier/amount), so a parsed-but-unmatched ref can't cause a wrong attach.
+    # Diagnostics for WHY the customer fallback didn't rescue this — appended to the failure detail so
+    # we can tell apart "no customer parsed" / "customer not found on the live board" / "ambiguous".
+    _mc = {"cust": False, "pc": False, "raw": None, "final": None}
     if not order:
         cust = (parsed.get("customer_name") or "").strip()
         cpc = (parsed.get("customer_postcode") or "").strip()
+        _mc["cust"], _mc["pc"] = bool(cust), bool(cpc)
         if cust:
             try:
                 cands = ds.find_orders_by_customer(cust, cpc or None)
             except Exception:  # noqa: BLE001
                 cands = []
+            _mc["raw"] = len(cands)
             inv_sup0 = parsed.get("supplier_name")
             if len(cands) > 1 and inv_sup0:
                 sm2 = [c for c in cands if _sup_match(inv_sup0, c.get("supplier"))]
@@ -504,6 +509,7 @@ def _handle_pdf(mailbox, msg, folder_name, a, i, n_pdfs, dry_run, summary, token
                       and abs(c["total"] - total) <= 0.02]
                 if am:
                     cands = am
+            _mc["final"] = len(cands)
             if len(cands) == 1:
                 order = {"id": cands[0]["id"], "name": cands[0].get("name")}
                 rec["order_no"] = cands[0].get("order_no")
@@ -512,7 +518,10 @@ def _handle_pdf(mailbox, msg, folder_name, a, i, n_pdfs, dry_run, summary, token
     if not order:
         # Prefix the invoice date so the 'didn't import' list can show it (no schema change needed).
         _dp = f"{inv_date} · " if inv_date else ""
-        rec.update(status="failed", detail=f"{_dp}no order on Monday for PO {po!r}")
+        _md = (f" [cust={'Y' if _mc['cust'] else 'N'} pc={'Y' if _mc['pc'] else 'N'}"
+               f" cands={_mc['raw'] if _mc['raw'] is not None else '-'}"
+               f"/{_mc['final'] if _mc['final'] is not None else '-'}]")
+        rec.update(status="failed", detail=f"{_dp}no order on Monday for PO {po!r}{_md}")
         _finish(key, "failed", rec, summary, dry_run)
         return "failed"
     rec["order"] = order.get("name")

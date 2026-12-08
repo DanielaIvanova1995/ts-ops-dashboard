@@ -444,8 +444,9 @@ def diag(sweep: int = 0):
                         sup = (r.get("supplier") or "?").strip() or "?"
                         sup_count[sup] += 1
                         det = (r.get("detail") or "")
-                        mpo = _re.search(r"for PO (.+?)\s*$", det)
+                        mpo = _re.search(r"for PO (.+?)(?:\s*\[|\s*$)", det)
                         po = mpo.group(1) if mpo else None
+                        mdiag = _re.search(r"(\[cust=.*?\])", det)   # new fallback diagnostic, if re-run
                         m = sup_mode.setdefault(sup, {"no_po": 0, "po_present": 0})
                         if po in (None, "None"):
                             m["no_po"] += 1
@@ -453,7 +454,8 @@ def diag(sweep: int = 0):
                             m["po_present"] += 1
                         lst = samp.setdefault(sup, [])
                         if len(lst) < 5:
-                            lst.append({"invoice_no": r.get("invoice_no"), "po": po})
+                            lst.append({"invoice_no": r.get("invoice_no"), "po": po,
+                                        "match": mdiag.group(1) if mdiag else None})
                     out["invoice_import_samples"] = {
                         "total_failed": len(frows2),
                         "by_supplier": sup_count.most_common(30),
