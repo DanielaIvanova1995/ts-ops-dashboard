@@ -365,6 +365,211 @@ function mondayStagePill(s) {
   return <span className={`pill ${cls}`}>{v}</span>;
 }
 
+// Notes & follow-ups for the open statement, plus the "paying / holding" supplier email. Fully
+// self-contained: every hook is declared at the top in order, and the one useCallback (loadNotes)
+// is defined ABOVE the effect that lists it as a dependency — the earlier version crashed because a
+// callback was referenced in an effect's deps before it was initialised (TDZ). Backend:
+// GET /recon/notes?vendor_id=, POST /recon/note, POST /recon/discrepancy-email.
+function ReconNotesPanel({ r, jsonFetch, onNotice }) {
+  const vendorId = String((r && (r.vendor_id || r.vid)) || "");
+  const supplierName = (r && (r.vendor_name || r.supplier)) || "";
+  const rows = ((r && r.rows) || [])
+    .map((raw) => ({
+      invoice: raw.invoice || raw.inv || "",
+      order: raw.order_no || raw.order || raw.order_ref || "",
+      inv_date: raw.inv_date || raw.date || "",
+      amount: raw.amount != null ? raw.amount : raw.amt,
+      status: raw.status || "",
+      monday_status: raw.monday_status || "",
+      overdue: raw.overdue || isOverdue(raw.inv_date || raw.date),
+    }))
+    .filter((x) => x.invoice);
+
+  const [notes, setNotes] = useState({});          // {invoice: {note, on_monday, at}}
+  const [drafts, setDrafts] = useState({});        // {invoice: text being edited}
+  const [savingInv, setSavingInv] = useState("");  // invoice currently saving
+  const [showAllNotes, setShowAllNotes] = useState(false);
+  const [open, setOpen] = useState(false);         // whole panel collapsed by default
+  const [payState, setPayState] = useState({});    // {invoice: "pay"|"hold"|"none"}
+  const [holdReason, setHoldReason] = useState({});// {invoice: reason text}
+  const [scope, setScope] = useState("all");       // "overdue" | "all" (which held invoices to include)
+  const [email, setEmail] = useState("");
+  const [drafting, setDrafting] = useState(false);
+  const [preview, setPreview] = useState(null);
+
+  const loadNotes = useCallback(async () => {
+    if (!vendorId) return;
+    try {
+      const res = await jsonFetch(`/recon/notes?vendor_id=${encodeURIComponent(vendorId)}`);
+      const d = await res.json().catch(() => ({}));
+      if (res.ok && d.ok) setNotes(d.notes || {});
+    } catch (e) { /* locked / network — leave notes empty */ }
+  }, [vendorId, jsonFetch]);
+
+  useEffect(() => { loadNotes(); setPreview(null); }, [loadNotes]);
+
+  // Seed the pay/hold choice from each line: Monday discrepancies default to HOLD, ready/paid to PAY.
+  useEffect(() => {
+    const init = {};
+    ((r && r.rows) || []).forEach((raw) => {
+      const inv = raw.invoice || raw.inv || ""; if (!inv) return;
+      const ms = raw.monday_status || "";
+      const status = raw.status || "";
+      init[inv] = /discrep/i.test(ms) ? "hold" : (status === "ready" || status === "paid" ? "pay" : "none");
+    });
+    setPayState(init);
+  }, [r]);
+
+  // When saved notes arrive, pre-fill the hold reason from the note (don't clobber anything typed).
+  useEffect(() => {
+    setHoldReason((prev) => {
+      const next = { ...prev };
+      Object.keys(notes || {}).forEach((inv) => { if (notes[inv] && notes[inv].note && !next[inv]) next[inv] = notes[inv].note; });
+      return next;
+    });
+  }, [notes]);
+
+  // A short "what's on Monday / QB now" snapshot stored alongside the note.
+  function snap(row) {
+    const bits = [];
+    if (row.monday_status) bits.push(row.monday_status);
+    const sl = statusPill(row.status).label;
+    if (sl && sl !== "—") bits.push("QB: " + sl);
+    return bits.join(" · ");
+  }
+
+  async function saveNote(invoice) {
+    const row = rows.find((x) => x.invoice === invoice);
+    const note = ((drafts[invoice] != null ? drafts[invoice] : (notes[invoice] && notes[invoice].note) || "")).trim();
+    setSavingInv(invoice);
+    try {
+      const res = await jsonFetch("/recon/note", { method: "POST", body: JSON.stringify({
+        vendor_id: vendorId, invoice_no: invoice, note, on_monday: row ? snap(row) : "" }) });
+      const d = await res.json().catch(() => ({}));
+      if (res.ok && d.ok) {
+        setNotes(d.notes || {});
+        setDrafts((x) => { const n = { ...x }; delete n[invoice]; return n; });
+        onNotice({ kind: "ok", text: note ? `Note saved for ${invoice}.` : `Note cleared for ${invoice}.` });
+      } else onNotice({ kind: "warn", text: d.detail || "Couldn’t save the note." });
+    } catch (e) { if (String(e.message) !== "locked") onNotice({ kind: "warn", text: String(e.message || e) }); }
+    finally { setSavingInv(""); }
+  }
+
+  async function draftPaymentUpdate() {
+    const paying = rows.filter((x) => payState[x.invoice] === "pay")
+      .map((x) => ({ invoice: x.invoice, amount: x.amount, date: x.inv_date }));
+    let holdRows = rows.filter((x) => payState[x.invoice] === "hold");
+    if (scope === "overdue") holdRows = holdRows.filter((x) => x.overdue);
+    const holding = holdRows.map((x) => ({ invoice: x.invoice, amount: x.amount, date: x.inv_date, reason: (holdReason[x.invoice] || "").trim() }));
+    if (!paying.length && !holding.length) { onNotice({ kind: "warn", text: "Tick at least one invoice to pay or hold." }); return; }
+    setDrafting(true);
+    try {
+      const res = await jsonFetch("/recon/discrepancy-email", { method: "POST", body: JSON.stringify({
+        supplier: supplierName, vendor_id: vendorId, to_email: email.trim(),
+        statement_date: (r && r.statement_date) || "", paying, holding }) });
+      const d = await res.json().catch(() => ({}));
+      if (res.ok && d.ok) {
+        setPreview(d.body);
+        if (d.draft_link) onNotice({ kind: "ok", text: `Drafted in Accounts${d.to_email ? ` to ${d.to_email}` : ""} — review & send it there.` });
+        else {
+          try { await navigator.clipboard.writeText(`Subject: ${d.subject}\n\n${d.body}`); onNotice({ kind: "ok", text: "Email copied to clipboard — paste into Outlook. (Add a recipient email and re-draft to create it in Accounts automatically.)" }); }
+          catch { onNotice({ kind: "ok", text: "Email ready below to copy. (Add a recipient email to draft it in Accounts automatically.)" }); }
+        }
+      } else onNotice({ kind: "warn", text: d.detail || "Couldn’t build the email." });
+    } catch (e) { if (String(e.message) !== "locked") onNotice({ kind: "warn", text: String(e.message || e) }); }
+    finally { setDrafting(false); }
+  }
+
+  if (!rows.length) return null;
+  const attention = rows.filter((x) => /discrep/i.test(x.monday_status) || x.status === "missing" || notes[x.invoice]);
+  const noteRows = showAllNotes ? rows : attention;
+  const noteCount = Object.keys(notes || {}).length;
+  const payCount = rows.filter((x) => payState[x.invoice] === "pay").length;
+  const holdCount = rows.filter((x) => payState[x.invoice] === "hold" && (scope === "all" || x.overdue)).length;
+  const setChoice = (inv, v) => setPayState((s) => ({ ...s, [inv]: s[inv] === v ? "none" : v }));
+
+  return (
+    <div className="paypanel" style={{ marginTop: 14 }}>
+      <div className="tool-label" style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer" }} onClick={() => setOpen((v) => !v)}>
+        <span>{open ? "▾" : "▸"} 📝 Notes &amp; follow-ups</span>
+        {noteCount ? <span className="pill grey">{noteCount} note{noteCount === 1 ? "" : "s"}</span> : null}
+        {attention.length ? <span className="pill amber">{attention.length} to review</span> : null}
+      </div>
+      {open && (
+        <>
+          <div className="sub" style={{ margin: "2px 0 8px" }}>
+            Jot a follow-up against any invoice (why it’s queried, what the supplier said, what’s on Monday). Notes are shared and stick across sessions.
+            {attention.length < rows.length ? <> <button className="linkish" onClick={() => setShowAllNotes((v) => !v)}>{showAllNotes ? "show only flagged/missing" : `show all ${rows.length} invoices`}</button></> : null}
+          </div>
+          <table className="mini">
+            <thead><tr><th>Invoice</th><th>On Monday / QB</th><th>Follow-up note</th><th style={{ width: 70 }}></th></tr></thead>
+            <tbody>
+              {noteRows.map((x) => {
+                const saved = notes[x.invoice];
+                const val = drafts[x.invoice] != null ? drafts[x.invoice] : (saved && saved.note) || "";
+                const disc = /discrep/i.test(x.monday_status);
+                return (
+                  <tr key={x.invoice} className={disc ? "od" : ""}>
+                    <td className="ono">{x.invoice}{disc ? <span className="pill red" style={{ marginLeft: 6 }}>discrepancy</span> : null}{x.overdue ? <span className="pill red" style={{ marginLeft: 6 }}>overdue</span> : null}</td>
+                    <td className="sub">{snap(x) || "—"}{saved && saved.on_monday && saved.on_monday !== snap(x) ? <div className="sub" style={{ fontSize: 11, opacity: 0.8 }}>was: {saved.on_monday}</div> : null}</td>
+                    <td>
+                      <textarea className="search" rows={2} style={{ width: "100%", resize: "vertical", minHeight: 34 }} value={val}
+                        placeholder="e.g. queried 02/12 — awaiting credit note for short delivery"
+                        onChange={(e) => setDrafts((d) => ({ ...d, [x.invoice]: e.target.value }))} />
+                      {saved && saved.at ? <div className="sub" style={{ fontSize: 11 }}>saved {String(saved.at).slice(0, 16).replace("T", " ")}</div> : null}
+                    </td>
+                    <td><button className="btn ghost" onClick={() => saveNote(x.invoice)} disabled={savingInv === x.invoice}>{savingInv === x.invoice ? "…" : "Save"}</button></td>
+                  </tr>
+                );
+              })}
+              {!noteRows.length && <tr><td colSpan={4} className="sub">Nothing flagged — use “show all invoices” to note against any line.</td></tr>}
+            </tbody>
+          </table>
+
+          <div className="tool-label" style={{ marginTop: 16 }}>✉ Payment update to {supplierName || "the supplier"} — what we’re paying vs holding</div>
+          <div className="sub" style={{ marginBottom: 8 }}>
+            Tick each invoice as <b>Pay now</b> or <b>Hold</b> (held ones carry the reason), then draft one email so they know why some are settled and others aren’t. Nothing is sent — it lands in Accounts’ Drafts.
+          </div>
+          <div className="sel-ctl">
+            <label className="sub" style={{ display: "flex", alignItems: "center", gap: 6 }}>Held invoices to include:
+              <select className="filter" style={{ maxWidth: 150, flex: "none" }} value={scope} onChange={(e) => setScope(e.target.value)}>
+                <option value="all">All held</option>
+                <option value="overdue">Overdue only</option>
+              </select>
+            </label>
+            <span className="sub" style={{ marginLeft: "auto" }}>{payCount} paying · {holdCount} holding</span>
+          </div>
+          <table className="mini">
+            <thead><tr><th>Invoice</th><th>Date</th><th className="num">Amount</th><th style={{ width: 150 }}>Choice</th><th>Reason (if held)</th></tr></thead>
+            <tbody>
+              {rows.map((x) => {
+                const choice = payState[x.invoice] || "none";
+                return (
+                  <tr key={x.invoice} className={choice === "hold" && (scope === "all" || x.overdue) ? "od" : ""}>
+                    <td className="ono">{x.invoice}{x.overdue ? <span className="pill red" style={{ marginLeft: 6 }}>overdue</span> : null}</td>
+                    <td className="sub">{x.inv_date || "—"}</td>
+                    <td className="num">{money(x.amount)}</td>
+                    <td style={{ whiteSpace: "nowrap" }}>
+                      <button type="button" className={`btn ghost${choice === "pay" ? " primary" : ""}`} style={{ padding: "2px 8px", fontSize: 12 }} onClick={() => setChoice(x.invoice, "pay")}>Pay</button>
+                      <button type="button" className={`btn ghost${choice === "hold" ? " primary" : ""}`} style={{ padding: "2px 8px", fontSize: 12, marginLeft: 4 }} onClick={() => setChoice(x.invoice, "hold")}>Hold</button>
+                    </td>
+                    <td>{choice === "hold" ? <input className="search" style={{ width: "100%" }} value={holdReason[x.invoice] || ""} placeholder="why it’s on hold (shown to supplier)" onChange={(e) => setHoldReason((h) => ({ ...h, [x.invoice]: e.target.value }))} /> : <span className="sub">—</span>}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+          <div className="pay-ctl" style={{ marginTop: 8 }}>
+            <input className="search" style={{ maxWidth: 320, flex: "none" }} value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Supplier accounts email (to draft the update)" />
+            <button className="btn primary" onClick={draftPaymentUpdate} disabled={drafting}>{drafting ? "…" : "Draft payment update"}</button>
+          </div>
+          {preview ? <pre style={{ marginTop: 10, whiteSpace: "pre-wrap", fontSize: 12.5, background: "rgba(127,127,127,0.06)", border: "1px solid rgba(127,127,127,0.2)", borderRadius: 8, padding: "10px 12px", fontFamily: "inherit" }}>{preview}</pre> : null}
+        </>
+      )}
+    </div>
+  );
+}
+
 function AutoReconcilePanel({ jsonFetch, onNotice }) {
   const [status, setStatus] = useState(null);     // { status:{...}, auto_enabled, interval_min, folder }
   const [cov, setCov] = useState(null);           // { saved:[...], suppliers:[...] }
@@ -1663,6 +1868,7 @@ export default function Recon() {
               <b>Credit notes:</b> {r.credits.map((c, i) => <span key={i} className="sub"> {c.ref || "credit"} {money(c.amount)}{i < r.credits.length - 1 ? " ·" : ""}</span>)}
             </div>
           ) : null}
+          <ReconNotesPanel r={r} jsonFetch={jsonFetch} onNotice={setNotice} />
           <MissingPanel r={r} jsonFetch={jsonFetch} onNotice={setNotice} />
           <PayPanel r={r} jsonFetch={jsonFetch} onNotice={setNotice}
             onPaid={(invs) => { setResult((prev) => prev ? { ...prev, rows: (prev.rows || []).map((x) => invs.includes(x.invoice) ? { ...x, status: "paid" } : x), pay_lines: (prev.pay_lines || []).filter((l) => !invs.includes(l.inv)) } : prev); loadSaved(); setPayNonce((n) => n + 1); }} />
