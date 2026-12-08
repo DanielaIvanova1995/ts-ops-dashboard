@@ -190,9 +190,11 @@ def _order_no_candidates(po_number: str | None) -> list[str]:
     raw = (po_number or "").strip()
     if not raw:
         return []
-    # Some suppliers prefix our order number with 'ref' (e.g. 'ref30720', 'Ref: 30720') — strip it
-    # so it matches the bare order number on Monday.
-    stripped = re.sub(r"^\s*ref[:\s#.\-]*", "", raw, flags=re.I).strip()
+    # Some suppliers prefix OUR order number with a label — 'ref30720', 'Ref: 30720', and (Eurocell)
+    # 'po-32498-2', 'PO 32498', 'Order 32498'. Strip the label so it matches the bare order number on
+    # Monday. Without this, the 5-char base of 'po-32498-2' is 'po-32' and it never tries 32498/32498-2
+    # (confirmed: Eurocell inv 337918887, PO 'po-32498-2', while order 32498-2 was on Monday).
+    stripped = re.sub(r"^\s*(?:ref|p\.?o\.?|order)[:\s#.\-]*", "", raw, flags=re.I).strip()
     if stripped:
         raw = stripped
     compact = re.sub(r"\s", "", raw)
