@@ -428,6 +428,24 @@ def diag(sweep: int = 0):
                     "top_failed_suppliers": fail_suppliers.most_common(15),
                     "failed_by_mode": dict(fail_mode),
                 }
+                # ?sweep=1 → also surface the RAW (uncollapsed) failed rows for GAP + Eurocell, so the
+                # real parsed PO (carried in `detail`: "…no order on Monday for PO 'xxx'") is visible.
+                # Diagnostic only; no customer names, just invoice_no + detail.
+                if sweep:
+                    samp = {}
+                    for r in recent:
+                        if r.get("status") != "failed":
+                            continue
+                        sup = (r.get("supplier") or "").lower()
+                        tag = "gap" if "gap" in sup or "all-purpose" in sup else ("eurocell" if "eurocell" in sup else None)
+                        if not tag:
+                            continue
+                        samp.setdefault(tag, [])
+                        if len(samp[tag]) < 10:
+                            samp[tag].append({"invoice_no": r.get("invoice_no"),
+                                              "order_no": r.get("order_no"),
+                                              "detail": (r.get("detail") or "")[:200]})
+                    out["invoice_import_samples"] = samp
             except Exception as e:  # noqa: BLE001
                 out["invoice_import_log_error"] = str(e)[:140]
     except Exception as e:  # noqa: BLE001
