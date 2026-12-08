@@ -428,24 +428,38 @@ def diag(sweep: int = 0):
                     "top_failed_suppliers": fail_suppliers.most_common(15),
                     "failed_by_mode": dict(fail_mode),
                 }
-                # ?sweep=1 → also surface the RAW (uncollapsed) failed rows for GAP + Eurocell, so the
-                # real parsed PO (carried in `detail`: "…no order on Monday for PO 'xxx'") is visible.
-                # Diagnostic only; no customer names, just invoice_no + detail.
+                # ?sweep=1 → the WHOLE failed backlog grouped by supplier, with the real parsed PO
+                # (carried in `detail`: "…no order on Monday for PO 'xxx'"). Diagnostic only — no
+                # customer names, just supplier + invoice_no + PO so we can see each supplier's pattern
+                # (no PO on the invoice / their own ref / our number mangled by a label).
                 if sweep:
+                    try:
+                        frows2 = sdb.invoice_import_recent(limit=500, status="failed") or []
+                    except Exception:  # noqa: BLE001
+                        frows2 = []
+                    sup_count = Counter()
+                    sup_mode = {}            # supplier -> {no_po, own_ref_or_mismatch}
                     samp = {}
-                    for r in recent:
-                        if r.get("status") != "failed":
-                            continue
-                        sup = (r.get("supplier") or "").lower()
-                        tag = "gap" if "gap" in sup or "all-purpose" in sup else ("eurocell" if "eurocell" in sup else None)
-                        if not tag:
-                            continue
-                        samp.setdefault(tag, [])
-                        if len(samp[tag]) < 10:
-                            samp[tag].append({"invoice_no": r.get("invoice_no"),
-                                              "order_no": r.get("order_no"),
-                                              "detail": (r.get("detail") or "")[:200]})
-                    out["invoice_import_samples"] = samp
+                    for r in frows2:
+                        sup = (r.get("supplier") or "?").strip() or "?"
+                        sup_count[sup] += 1
+                        det = (r.get("detail") or "")
+                        mpo = _re.search(r"for PO (.+?)\s*$", det)
+                        po = mpo.group(1) if mpo else None
+                        m = sup_mode.setdefault(sup, {"no_po": 0, "po_present": 0})
+                        if po in (None, "None"):
+                            m["no_po"] += 1
+                        else:
+                            m["po_present"] += 1
+                        lst = samp.setdefault(sup, [])
+                        if len(lst) < 5:
+                            lst.append({"invoice_no": r.get("invoice_no"), "po": po})
+                    out["invoice_import_samples"] = {
+                        "total_failed": len(frows2),
+                        "by_supplier": sup_count.most_common(30),
+                        "by_supplier_mode": sup_mode,
+                        "samples": samp,
+                    }
             except Exception as e:  # noqa: BLE001
                 out["invoice_import_log_error"] = str(e)[:140]
     except Exception as e:  # noqa: BLE001
