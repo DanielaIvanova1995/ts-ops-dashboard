@@ -3698,9 +3698,35 @@ def claims_dashboard():
                 "pipeline": {"stages": [], "suppliers": [], "grid": {}, "stage_totals": {}, "total": 0},
                 "money_owed": [], "credit_review": [], "not_synced": [], "monthly": [], "alerts": {}}
     data = claims_core.dashboard()
+    try:
+        data["digest"] = claims_core.build_digest(data)
+    except Exception:  # noqa: BLE001
+        pass
     data["ok"] = True
     data["configured"] = True
     return data
+
+
+@app.get("/api/claims/digest", dependencies=[Depends(require_key)])
+def claims_digest():
+    """Preview today's claims digest (read-only)."""
+    import supabase_db, claims_core
+    if not supabase_db.configured():
+        return {"ok": True, "configured": False, "digest": None}
+    return {"ok": True, "configured": True, "digest": claims_core.build_digest()}
+
+
+@app.post("/api/claims/alerts/run", dependencies=[Depends(require_claims)])
+def claims_alerts_run(dry_run: bool = True):
+    """Run the daily alert actions. dry_run=true (default) changes nothing; live writes require
+    dry_run=false AND env CLAIMS_ALERTS_LIVE. Never sends email. Make/cron calls this at 08:30."""
+    import supabase_db, claims_core
+    if not supabase_db.configured():
+        return {"ok": True, "configured": False, "dry_run": dry_run, "actions": {}}
+    res = claims_core.run_alerts(dry_run=dry_run)
+    res["ok"] = True
+    res["configured"] = True
+    return res
 
 
 @app.get("/api/claims/{claim_id}", dependencies=[Depends(require_key)])

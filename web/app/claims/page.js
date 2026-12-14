@@ -295,6 +295,14 @@ function ClaimsDashboard({ dash, status, onOpen }) {
         </div>
       )}
 
+      {dash.digest?.text && (
+        <details className="card" style={{ padding: "10px 14px", marginBottom: 12 }}>
+          <summary style={{ cursor: "pointer", fontWeight: 600 }}>Daily digest preview</summary>
+          <pre style={{ whiteSpace: "pre-wrap", fontSize: 12.5, marginTop: 8, fontFamily: "inherit" }}>{dash.digest.text}</pre>
+          <div className="sub" style={{ fontSize: 11 }}>This is what the 08:30 digest posts. Sending is off until <code>CLAIMS_ALERTS_LIVE</code> is set on Render; Make/cron calls <code>POST /api/claims/alerts/run</code>.</div>
+        </details>
+      )}
+
       <Section title="Today" count={(dash.today || []).length} hint="decision needed, or next action due">
         <ClaimRows rows={dash.today} onOpen={onOpen} empty="Nothing due today." cols={[
           { key: "claim_ref", label: "Ref", render: refCell },

@@ -14,6 +14,7 @@ Design rules (from the spec):
 from __future__ import annotations
 
 import datetime as _dt
+import os as _os
 import re as _re
 
 import data_sources as ds
@@ -710,3 +711,138 @@ def dashboard() -> dict:
         "money_owed": money_owed, "credit_review": credit_review, "not_synced": not_synced,
         "monthly": monthly, "alerts": alerts, "counts": counts,
     }
+
+
+# --- Phase 2: alert sending (daily digest + the auto actions) ------------------------------------
+# Safe by default. Nothing leaves TradeHub unless CLAIMS_ALERTS_LIVE is truthy AND the caller does
+# not pass dry_run. Even live, NO email is ever sent — the digest is posted as a Monday update on
+# CLAIMS_DIGEST_ITEM (if set) and returned for Make to turn into a hello@ draft; the only Monday
+# writes are the two internal actions the spec asks for (Delayed Resolution label, listing-fix
+# update), both things sync_monday already does in kind.
+def _env_true(name: str) -> bool:
+    return (_os.environ.get(name) or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _delayed_label(claim: dict) -> str:
+    """Board only has DG / WG Delayed Resolution; damaged -> DG, everything else -> WG."""
+    return "DG Delayed Resolution" if (claim.get("type") == "damaged") else "WG Delayed Resolution"
+
+
+def _digest_line(it: dict, extra: str | None = None) -> str:
+    ref = it.get("claim_ref") or "?"
+    order = it.get("sub_order") or it.get("order_no") or "?"
+    sup = it.get("supplier") or "—"
+    tail = extra or it.get("decision_needed") or it.get("next_action") or ""
+    return "  • %s · order %s · %s%s" % (ref, order, sup, (" — %s" % tail if tail else ""))
+
+
+def build_digest(d: dict | None = None) -> dict:
+    """Readable daily digest from the dashboard: top (decisions + refund overdue), then the
+    chase/awareness sections. Pure read — no side effects."""
+    d = d or dashboard()
+    a = d.get("alerts") or {}
+    c = d.get("counts") or {}
+    CAP = 12
+    lines = ["Claims digest — %s" % _dt.date.today().isoformat(),
+             "Open %s · decisions %s · gone quiet %s · awaiting credit %s (£%.2f owed) · not synced %s"
+             % (c.get("open", 0), c.get("decisions", 0), c.get("gone_quiet", 0),
+                c.get("awaiting_credit", 0), c.get("owed_total_gbp", 0) or 0, c.get("not_synced", 0))]
+
+    def block(title, items, extra=None):
+        if not items:
+            return
+        lines.append("")
+        lines.append("%s (%d):" % (title, len(items)))
+        for it in items[:CAP]:
+            lines.append(_digest_line(it, extra(it) if extra else None))
+        if len(items) > CAP:
+            lines.append("  … +%d more" % (len(items) - CAP))
+
+    # TOP — things that need a person today
+    block("TOP · Decisions waiting", a.get("decision_waiting") or [])
+    block("TOP · Refunds overdue on returns", a.get("refund_overdue") or [],
+          extra=lambda it: "%s days since return" % it.get("days_since_return"))
+    # awareness / chases
+    block("Supplier hasn't replied", a.get("supplier_no_reply") or [],
+          extra=lambda it: "%s wkg days" % it.get("supplier_silence_wd"))
+    block("Supplier credit overdue (chase)", a.get("supplier_credit_overdue") or [],
+          extra=lambda it: "£%.2f owed, %s days" % (it.get("owed_gbp") or 0, it.get("days_waiting")))
+    block("Customer gone quiet", a.get("customer_gone_quiet") or [],
+          extra=lambda it: "%s wkg days silent" % it.get("silence_wd"))
+    block("Returns not collected", a.get("return_not_collected") or [],
+          extra=lambda it: "approved %s wkg days ago" % it.get("approved_wd"))
+    block("Listing fixes (Natasha)", a.get("listing_fix_needed") or [])
+    if len(lines) <= 2:
+        lines.append("")
+        lines.append("Nothing needs attention today.")
+    return {"generated_at": _now(), "date": _dt.date.today().isoformat(),
+            "text": "\n".join(lines), "counts": c,
+            "top": {"decision_waiting": a.get("decision_waiting") or [],
+                    "refund_overdue": a.get("refund_overdue") or []},
+            "chases": {"supplier_no_reply": a.get("supplier_no_reply") or [],
+                       "supplier_credit_overdue": a.get("supplier_credit_overdue") or []}}
+
+
+def run_alerts(dry_run: bool = True) -> dict:
+    """Run the daily alert actions. dry_run (default) computes everything and changes nothing.
+    Live (dry_run False AND CLAIMS_ALERTS_LIVE set): (5) set AfterSales -> Delayed Resolution on
+    claims silent >= 5 working days, (9) post a Monday listing-fix update naming Natasha (once per
+    claim), and post the digest as a Monday update on CLAIMS_DIGEST_ITEM if set. Never sends email."""
+    live = (not dry_run) and _env_true("CLAIMS_ALERTS_LIVE")
+    d = dashboard()
+    digest = build_digest(d)
+    a = d.get("alerts") or {}
+    token = ds.get_token() if live else None
+    actions = {"delayed_resolution": [], "listing_fix": [], "digest_posted": False}
+
+    # 5. Delayed resolution -> AfterSales label (DG/WG Delayed Resolution)
+    for it in (a.get("delayed_resolution") or []):
+        label = _delayed_label(it)
+        rec = {"claim_ref": it.get("claim_ref"), "monday_item_id": it.get("monday_item_id"),
+               "label": label, "done": False}
+        if live and it.get("monday_item_id"):
+            err = _retry(lambda: ds.op_set_status(it["monday_item_id"], label, AFTERSALES_COL, token))
+            if err:
+                rec["error"] = err
+            else:
+                rec["done"] = True
+                sdb.claim_event_insert({"claim_id": it["id"], "actor": "tradehub",
+                                        "kind": "stage_change",
+                                        "summary": "Alert: AfterSales → %s (customer silent)" % label})
+        actions["delayed_resolution"].append(rec)
+
+    # 9. Listing fix -> one Monday update naming Natasha, deduped on prior note
+    for it in (a.get("listing_fix_needed") or []):
+        rec = {"claim_ref": it.get("claim_ref"), "monday_item_id": it.get("monday_item_id"), "done": False}
+        already = False
+        try:
+            already = any((e.get("kind") == "note" and "listing fix" in (e.get("summary") or "").lower())
+                          for e in sdb.claim_events_for(it["id"]))
+        except Exception:  # noqa: BLE001
+            already = False
+        if already:
+            rec["skipped"] = "already flagged"
+        elif live and it.get("monday_item_id"):
+            body = ("Listing fix needed — Natasha (product pages). Claim %s · order %s. %s"
+                    % (it.get("claim_ref"), it.get("sub_order") or it.get("order_no"),
+                       it.get("next_action") or ""))
+            err = _retry(lambda: ds.monday_post_update(it["monday_item_id"], body, token))
+            if err:
+                rec["error"] = err
+            else:
+                rec["done"] = True
+                sdb.claim_event_insert({"claim_id": it["id"], "actor": "tradehub", "kind": "note",
+                                        "summary": "Listing fix flagged to Natasha"})
+        actions["listing_fix"].append(rec)
+
+    # digest delivery — Monday update on a configured item (internal); Make can also use the payload
+    digest_item = _os.environ.get("CLAIMS_DIGEST_ITEM")
+    if live and digest_item:
+        err = _retry(lambda: ds.monday_post_update(int(digest_item), digest["text"], token))
+        actions["digest_posted"] = not err
+        if err:
+            actions["digest_error"] = err
+
+    return {"dry_run": dry_run, "live": live,
+            "live_switch": _env_true("CLAIMS_ALERTS_LIVE"),
+            "digest": digest, "actions": actions}
