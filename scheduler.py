@@ -260,6 +260,25 @@ def loop():
                         _write_status("assistant", {"ok": True, **(b.get("counts") or {}), "reason": "auto"})
                     except Exception as e:  # noqa: BLE001
                         _write_status("assistant", {"ok": False, "error": str(e)[:200], "reason": "auto"})
+
+                # Daily: claims alert sweep (digest + auto-chases) at run_hour UK time. run_alerts only
+                # WRITES anything when CLAIMS_ALERTS_LIVE is set — until then it computes the digest and
+                # changes nothing. Never sends email. See claims_core.run_alerts.
+                ca2 = _cfg("claims_alerts")
+                if (not ran and ca2.get("auto_enabled", True)
+                        and _due_at_hour("claims_alerts", int(ca2.get("run_hour") or 8))):
+                    ran = True
+                    try:
+                        import claims_core
+                        r = claims_core.run_alerts(dry_run=False)
+                        _write_status("claims_alerts", {
+                            "ok": bool((r or {}).get("ok", True)),
+                            "live": (r or {}).get("live"),
+                            "counts": ((r or {}).get("digest") or {}).get("counts"),
+                            "digest_posted": ((r or {}).get("actions") or {}).get("digest_posted"),
+                            "reason": "auto"})
+                    except Exception as e:  # noqa: BLE001
+                        _write_status("claims_alerts", {"ok": False, "error": str(e)[:200], "reason": "auto"})
         except Exception:  # noqa: BLE001 — a bad tick must never kill the loop
             pass
         _time.sleep(_POLL)
