@@ -38,7 +38,7 @@ const NAV = [
   { href: "/pricing", label: "Pricing", icon: "pricing", module: "pricing" },
   { href: "/quotes", label: "Quotes", icon: "quotes", module: "quotes" },
   { href: "/assistant", label: "My Assistant", icon: "assistant", module: "assistant" },
-  { href: "/claims", label: "Claims", icon: "aftersales", module: null },
+  { href: "/claims", label: "Claims", icon: "aftersales", module: "claims" },
   { href: "/aftersales", label: "Aftersales", icon: "aftersales", module: null },
   { href: "/reviews", label: "Review Requests", icon: "reviews", module: "reviews" },
   { href: "/noeta", label: "Supplier Confirms", icon: "noeta", module: null },
