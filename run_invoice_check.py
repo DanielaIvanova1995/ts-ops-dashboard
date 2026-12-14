@@ -135,6 +135,26 @@ def _save_seen(seen):
         pass
 
 
+def _line_out(l):
+    o = {k: v for k, v in l.items() if k != "issues" and not str(k).startswith("_")}
+    o["issues"] = [list(x) for x in (l.get("issues") or [])]
+    return o
+
+
+def _store_verdict(sub_id, out):
+    """Save this check's verdict to the SAME store the invoices page reads
+    (supabase invoice_web_verdicts), so an invoice the auto-checker has looked at shows its result
+    and reason on the page WITHOUT anyone pressing Check — and the 'not checked' filter reflects
+    reality. Best-effort; never blocks the run. A verdict is a read-cache, not a Monday/QB write,
+    but we still only persist on live runs so a dry run changes nothing anywhere."""
+    try:
+        import supabase_db
+        if supabase_db.configured() and sub_id and isinstance(out, dict):
+            supabase_db.invoice_web_verdict_set(str(sub_id), out)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def main(check_only=False, dry_run=None, max_total=None):
     """Headless invoice auto-check. check_only=True marks clean, in-margin invoices 'Matched
     (TradeHub)' for Daniela to approve (NEVER writes the approve label / never touches QuickBooks),
@@ -199,17 +219,35 @@ def main(check_only=False, dry_run=None, max_total=None):
                         "Check you're not paying twice.")
                 except Exception:  # noqa: BLE001
                     pass
+            if not dry:
+                _store_verdict(inv.get("sub_id"), {
+                    "ok": True, "matched": False, "supplier": sup, "invoice_no": no,
+                    "order_no": inv.get("order_no"), "total": inv.get("total"),
+                    "margin": inv.get("order_margin_live"), "suggested_action": "hold",
+                    "discrepancy_reason": (f"Possible duplicate — same £{inv.get('total')} as invoice "
+                                           f"{amt_dups[str(inv['sub_id'])]} on this order.")})
             left[str(inv.get("sub_id"))] = _now_iso()
             continue
         if not inv.get("asset_id"):
             review += 1
             log(f"  {no} ({sup}): no PDF attached — left for review")
+            if not dry:
+                _store_verdict(inv.get("sub_id"), {
+                    "ok": True, "matched": False, "no_pdf": True, "supplier": sup, "invoice_no": no,
+                    "order_no": inv.get("order_no"), "margin": inv.get("order_margin_live"),
+                    "suggested_action": "review", "discrepancy_reason": "No PDF attached to this invoice"})
             left[str(inv.get("sub_id"))] = _now_iso()
             continue
         parsed = _read_pdf(inv)
         if parsed.get("error"):
             fail += 1
             log(f"  {no} ({sup}): unreadable — {parsed['error'][:90]}")
+            if not dry:
+                _store_verdict(inv.get("sub_id"), {
+                    "ok": True, "matched": False, "supplier": sup, "invoice_no": no,
+                    "order_no": inv.get("order_no"), "margin": inv.get("order_margin_live"),
+                    "suggested_action": "review",
+                    "discrepancy_reason": "Invoice PDF couldn't be read: " + str(parsed["error"])[:120]})
             left[str(inv.get("sub_id"))] = _now_iso()
             continue
         try:
@@ -266,6 +304,17 @@ def main(check_only=False, dry_run=None, max_total=None):
                     f"over-invoiced — {_ov['n']} invoices total £{_ov['billed']:.2f} vs sell "
                     f"£{_ov['sell']:.2f} ({_ov['projected_margin']}%) -> held (possible double-charge)")
         m = inv.get("order_margin_live")
+        # Record this verdict where the invoices page reads it, so the invoice shows its result and
+        # reason without anyone pressing Check (fixes the "not checked" pile looking un-checked).
+        if not dry:
+            _store_verdict(inv.get("sub_id"), {
+                "ok": True, "matched": matched, "n_issues": res.get("n_issues"),
+                "incomplete": res.get("incomplete"), "missing": res.get("missing") or [],
+                "lines": [_line_out(l) for l in (res.get("lines") or [])],
+                "verdict": core.verdict(res), "margin": m, "supplier": sup,
+                "invoice_no": no, "order_no": inv.get("order_no"), "total": parsed.get("total"),
+                "suggested_action": action, "suggested_label": label,
+                "discrepancy_reason": (None if matched else core.discrepancy_reason(res))})
         verb = "would set" if dry else "set"
         # Only auto-APPROVE or auto-HOLD. Never auto-mark Discrepancy — that's set by hand
         # after review + emailing the supplier. High-margin 'flag' and real mismatches are
