@@ -1209,7 +1209,47 @@ def check_invoice(parsed, supplier_name, order, pidx, tidx, cidx, carron_ship=No
             else:
                 rec["issues"].append(("notorder", "not on the order"))
 
-    for k in hit:
+    # Per-m² polycarbonate: a SINGLE invoice line (billed by AREA) can cover several order lines of
+    # the same product — same base code, different cut sizes (Daniela 2026-12-14, inv 613032 / order
+    # 34310: two 10mm-clear lines, 86.1 m² in total, matched to just one cut = 42 m² → false flag).
+    # Reconcile such products at the PRODUCT level — invoiced m² vs the SUM of order m² across every
+    # cut of that product — so the combined area is judged as a whole, not one invoice line vs one cut.
+    poly_done = set()
+    if norm_code(supplier) in ("molan", "storm"):
+        def _poly_base(v):
+            sku = str(v.get("sku") or "")
+            if not (is_persqm_poly(sku) or sheet_sqm(v.get("name")) or sheet_sqm(sku)):
+                return None
+            return re.sub(r"[-\s]*\d+\s*[xX]\s*\d+\s*mm\s*$", "", sku).upper().strip() or None
+        _pgroups = {}
+        for _k, _v in order.items():
+            _b = _poly_base(_v)
+            if _b:
+                _pgroups.setdefault(_b, []).append(_k)
+        for _keys in _pgroups.values():
+            if len(_keys) < 2 or not any(k in hit for k in _keys):
+                continue                                   # single cut → leave to the per-line check
+            _areas = {k: (sheet_sqm(order[k].get("name")) or sheet_sqm(order[k].get("sku")) or 0) for k in _keys}
+            if any(a <= 0 for a in _areas.values()):
+                continue                                   # a cut size is unknown → don't group (per-line stays safe)
+            exp_sheets = sum(int(order[k].get("qty") or 0) for k in _keys)
+            exp_sqm = round(sum((order[k].get("qty") or 0) * _areas[k] for k in _keys), 2)
+            if exp_sqm <= 0:
+                continue
+            inv_sqm = round(sum(inv_qty.get(k) or 0 for k in _keys if k in hit), 2)
+            poly_done.update(_keys)
+            for k in _keys:
+                hit.add(k)                                 # whole product reconciled here → none is 'missing' alone
+            ok = int(round(inv_sqm)) == exp_sheets or abs(inv_sqm - exp_sqm) <= max(0.1, exp_sqm * 0.02)
+            if not ok:
+                _recs = [r for r in lines if r.get("_okey") in _keys]
+                if _recs:
+                    _recs[0]["issues"].append(("qty", f"invoiced {inv_sqm} m² vs {len(_keys)} order lines "
+                                               f"total {exp_sheets} sheet(s) = {exp_sqm} m²"))
+
+    for k in list(hit):
+        if k in poly_done:
+            continue                                       # handled as a product group above
         exp, tot = order[k]["qty"], inv_qty.get(k)
         if exp is None or tot is None:
             continue
