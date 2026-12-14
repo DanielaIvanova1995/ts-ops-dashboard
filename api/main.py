@@ -3689,6 +3689,20 @@ def claims_list(stage: str | None = None, supplier: str | None = None,
     return {"ok": True, "claims": rows}
 
 
+@app.get("/api/claims/dashboard", dependencies=[Depends(require_key)])
+def claims_dashboard():
+    """Phase 2 dashboard: 7 views + the 9 alert conditions. Empty-safe until Supabase is wired."""
+    import supabase_db, claims_core
+    if not supabase_db.configured():
+        return {"ok": True, "configured": False, "counts": {}, "today": [], "gone_quiet": [],
+                "pipeline": {"stages": [], "suppliers": [], "grid": {}, "stage_totals": {}, "total": 0},
+                "money_owed": [], "credit_review": [], "not_synced": [], "monthly": [], "alerts": {}}
+    data = claims_core.dashboard()
+    data["ok"] = True
+    data["configured"] = True
+    return data
+
+
 @app.get("/api/claims/{claim_id}", dependencies=[Depends(require_key)])
 def claims_get(claim_id: str):
     import claims_core

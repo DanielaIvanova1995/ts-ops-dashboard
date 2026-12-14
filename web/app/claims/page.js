@@ -51,6 +51,9 @@ export default function Claims() {
   const [selLoading, setSelLoading] = useState(false);
   const [showNew, setShowNew] = useState(false);
   const [notice, setNotice] = useState(null);
+  const [view, setView] = useState("dashboard");   // "dashboard" | "list"
+  const [dash, setDash] = useState(null);
+  const [dashStatus, setDashStatus] = useState("idle");
 
   useEffect(() => {
     let k = null;
@@ -81,6 +84,17 @@ export default function Claims() {
     } catch (e) { if (String(e.message) !== "unauthorised") { setErr(String(e.message || e)); setStatus("error"); } }
   }, [accessKey, jsonFetch, stageF, openOnly]);
   useEffect(() => { if (accessKey) load(); }, [accessKey, load]);
+
+  const loadDash = useCallback(async () => {
+    if (!accessKey) return;
+    setDashStatus("loading");
+    try {
+      const res = await jsonFetch("/api/claims/dashboard");
+      if (!res.ok) throw new Error(`API ${res.status}`);
+      setDash(await res.json()); setDashStatus("ok");
+    } catch (e) { if (String(e.message) !== "unauthorised") { setDashStatus("error"); } }
+  }, [accessKey, jsonFetch]);
+  useEffect(() => { if (accessKey && view === "dashboard") loadDash(); }, [accessKey, view, loadDash]);
 
   const openClaim = useCallback(async (id) => {
     setSelLoading(true); setSel(null);
@@ -125,15 +139,23 @@ export default function Claims() {
     <div className="wrap">
       <div className="topbar">
         <div className="pagetitle">Claims</div>
-        <div className="right">
-          <span className="count">{status === "ok" ? <><b>{shown.length}</b>{shown.length !== rows.length ? ` / ${rows.length}` : ""} claim{shown.length === 1 ? "" : "s"}</> : status === "loading" ? "Loading…" : ""}</span>
-          <button className="btn" onClick={() => setShowNew((v) => !v)}>＋ New claim</button>
-          <button className="btn primary" onClick={load} disabled={status === "loading"}>{status === "loading" ? "Refreshing…" : "Refresh"}</button>
+        <div className="right" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <div style={{ display: "inline-flex", borderRadius: 8, overflow: "hidden", border: "1px solid rgba(127,127,127,0.3)" }}>
+            <button className={`btn ${view === "dashboard" ? "primary" : "ghost"}`} style={{ borderRadius: 0 }} onClick={() => setView("dashboard")}>Dashboard</button>
+            <button className={`btn ${view === "list" ? "primary" : "ghost"}`} style={{ borderRadius: 0 }} onClick={() => setView("list")}>All claims</button>
+          </div>
+          <button className="btn" onClick={() => { setView("list"); setShowNew(true); }}>＋ New claim</button>
+          <button className="btn primary" onClick={() => (view === "dashboard" ? loadDash() : load())} disabled={(view === "dashboard" ? dashStatus : status) === "loading"}>
+            {(view === "dashboard" ? dashStatus : status) === "loading" ? "Refreshing…" : "Refresh"}
+          </button>
         </div>
       </div>
 
       {notice && <div className={`route-msg ${notice.kind === "ok" ? "" : "warn"}`} style={{ marginBottom: 10 }} onClick={() => setNotice(null)}>{notice.text}</div>}
 
+      {view === "dashboard" && <ClaimsDashboard dash={dash} status={dashStatus} onOpen={openClaim} />}
+
+      {view === "list" && (<>
       <div className="card" style={{ padding: "10px 14px", marginBottom: 12 }}>
         <div className="inv-controls" style={{ flexWrap: "wrap", alignItems: "center", gap: 8 }}>
           <input className="search" style={{ maxWidth: 280, flex: "none" }} placeholder="Search ref / order / customer / supplier" value={q} onChange={(e) => setQ(e.target.value)} />
@@ -182,8 +204,193 @@ export default function Claims() {
         </div>
       )}
 
+      </>)}
+
       {selLoading && <div className="card" style={{ marginTop: 12 }}><div className="state">Opening claim…</div></div>}
-      {sel && <ClaimDetail claim={sel} jsonFetch={jsonFetch} onClose={() => setSel(null)} onChanged={(c) => { setSel(c); load(); }} onNotice={setNotice} />}
+      {sel && <ClaimDetail claim={sel} jsonFetch={jsonFetch} onClose={() => setSel(null)} onChanged={(c) => { setSel(c); load(); if (view === "dashboard") loadDash(); }} onNotice={setNotice} />}
+    </div>
+  );
+}
+
+function Tile({ label, value, tone }) {
+  const col = tone === "red" ? "#e5484d" : tone === "amber" ? "#b4790f" : "inherit";
+  return (
+    <div style={{ padding: "8px 14px", borderRadius: 9, background: "rgba(127,127,127,0.05)", border: "1px solid rgba(127,127,127,0.16)", minWidth: 120 }}>
+      <div className="sub" style={{ fontSize: 10.5, textTransform: "uppercase", letterSpacing: 0.4 }}>{label}</div>
+      <div style={{ fontSize: 20, fontWeight: 700, color: col }}>{value}</div>
+    </div>
+  );
+}
+
+function ClaimRows({ rows, cols, onOpen, empty }) {
+  if (!rows || rows.length === 0) return <div className="sub" style={{ padding: "6px 2px" }}>{empty || "Nothing here."}</div>;
+  return (
+    <div style={{ overflowX: "auto" }}>
+      <table className="mini">
+        <thead><tr>{cols.map((c) => <th key={c.key} className={c.num ? "num" : ""}>{c.label}</th>)}</tr></thead>
+        <tbody>
+          {rows.map((r) => (
+            <tr key={r.id} onClick={() => onOpen(r.id)} style={{ cursor: "pointer" }}>
+              {cols.map((c) => <td key={c.key} className={c.num ? "num" : ""}>{c.render ? c.render(r) : (r[c.key] ?? "—")}</td>)}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function Section({ title, hint, count, children }) {
+  return (
+    <div className="card" style={{ padding: "12px 14px", marginBottom: 12 }}>
+      <div style={{ display: "flex", alignItems: "baseline", gap: 8, marginBottom: 8 }}>
+        <b>{title}</b>
+        {count != null && <span className="pill grey" style={{ fontSize: 11 }}>{count}</span>}
+        {hint && <span className="sub" style={{ fontSize: 11.5 }}>{hint}</span>}
+      </div>
+      {children}
+    </div>
+  );
+}
+
+function ClaimsDashboard({ dash, status, onOpen }) {
+  if (status === "loading" && !dash) return <div className="card"><div className="state">Loading dashboard…</div></div>;
+  if (status === "error") return <div className="card"><div className="state err">Couldn’t load the dashboard. If the claims tables aren’t set up yet, it stays empty.</div></div>;
+  if (!dash) return null;
+  if (dash.configured === false) return <div className="card"><div className="state">Claims storage isn’t set up yet — run the Supabase SQL and the dashboard fills in.</div></div>;
+
+  const c = dash.counts || {};
+  const refCell = (r) => <b>{r.claim_ref}</b>;
+  const orderCell = (r) => r.sub_order || r.order_no || "—";
+  const a = dash.alerts || {};
+  const alertDefs = [
+    ["supplier_no_reply", "Supplier hasn’t replied"],
+    ["decision_waiting", "Decision waiting"],
+    ["delayed_resolution", "Delayed resolution"],
+    ["return_not_collected", "Return not collected"],
+    ["refund_overdue", "Refund overdue"],
+    ["supplier_credit_overdue", "Supplier credit overdue"],
+    ["listing_fix_needed", "Listing fix needed"],
+  ];
+  const firedAlerts = alertDefs.filter(([k]) => (a[k] || []).length > 0);
+
+  return (
+    <div>
+      {/* counts */}
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 12 }}>
+        <Tile label="Open" value={c.open ?? 0} />
+        <Tile label="Needs decision" value={c.decisions ?? 0} tone={c.decisions ? "red" : null} />
+        <Tile label="Gone quiet" value={c.gone_quiet ?? 0} tone={c.gone_quiet ? "amber" : null} />
+        <Tile label="Awaiting credit" value={`${c.awaiting_credit ?? 0} · ${money(c.owed_total_gbp)}`} />
+        <Tile label="Not synced" value={c.not_synced ?? 0} tone={c.not_synced ? "red" : null} />
+      </div>
+
+      {/* alerts strip */}
+      {firedAlerts.length > 0 && (
+        <div className="route-msg warn" style={{ marginBottom: 12, display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+          <b style={{ marginRight: 2 }}>Attention:</b>
+          {firedAlerts.map(([k, label]) => (
+            <span key={k} className="pill" style={{ background: "#e5484d22", border: "1px solid #e5484d88", color: "#e5484d", fontSize: 11.5 }}>{label} · {(a[k] || []).length}</span>
+          ))}
+        </div>
+      )}
+
+      <Section title="Today" count={(dash.today || []).length} hint="decision needed, or next action due">
+        <ClaimRows rows={dash.today} onOpen={onOpen} empty="Nothing due today." cols={[
+          { key: "claim_ref", label: "Ref", render: refCell },
+          { key: "order", label: "Order", render: orderCell },
+          { key: "customer_name", label: "Customer" },
+          { key: "supplier", label: "Supplier" },
+          { key: "what", label: "Needs", render: (r) => r.decision_needed ? <span className="th-red" style={{ fontWeight: 600 }}>⚑ {r.decision_needed}</span> : (r.next_action || "—") },
+          { key: "due", label: "Due", render: (r) => r.due || "—" },
+        ]} />
+      </Section>
+
+      <Section title="Gone quiet" count={(dash.gone_quiet || []).length} hint="customer silent > 2 working days">
+        <ClaimRows rows={dash.gone_quiet} onOpen={onOpen} empty="No one waiting on us." cols={[
+          { key: "claim_ref", label: "Ref", render: refCell },
+          { key: "order", label: "Order", render: orderCell },
+          { key: "customer_name", label: "Customer" },
+          { key: "supplier", label: "Supplier" },
+          { key: "stage", label: "Stage", render: (r) => titleCase(r.stage) },
+          { key: "silence_wd", label: "Silent (wkg days)", num: true, render: (r) => <b className={r.silence_wd >= 5 ? "th-red" : ""}>{r.silence_wd}</b> },
+        ]} />
+      </Section>
+
+      <Section title="Pipeline" hint="open claims by stage × supplier">
+        {(dash.pipeline?.stages || []).length === 0 ? <div className="sub">No open claims.</div> : (
+          <div style={{ overflowX: "auto" }}>
+            <table className="mini">
+              <thead><tr><th>Stage</th>{(dash.pipeline.suppliers || []).map((s) => <th key={s} className="num">{s}</th>)}<th className="num">Total</th></tr></thead>
+              <tbody>
+                {dash.pipeline.stages.map((st) => (
+                  <tr key={st}>
+                    <td><b>{titleCase(st)}</b></td>
+                    {dash.pipeline.suppliers.map((s) => <td key={s} className="num">{dash.pipeline.grid?.[st]?.[s] || ""}</td>)}
+                    <td className="num"><b>{dash.pipeline.stage_totals?.[st] || 0}</b></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Section>
+
+      <Section title="Money owed back" count={(dash.money_owed || []).length} hint="supplier credit outstanding · flag over 14 days">
+        <ClaimRows rows={dash.money_owed} onOpen={onOpen} empty="Nothing awaiting credit." cols={[
+          { key: "claim_ref", label: "Ref", render: refCell },
+          { key: "supplier", label: "Supplier" },
+          { key: "credit_expected_gbp", label: "Expected", num: true, render: (r) => money(r.credit_expected_gbp) },
+          { key: "credit_received_gbp", label: "Received", num: true, render: (r) => money(r.credit_received_gbp) },
+          { key: "owed_gbp", label: "Owed", num: true, render: (r) => <b>{money(r.owed_gbp)}</b> },
+          { key: "days_waiting", label: "Days", num: true, render: (r) => <span className={r.overdue ? "th-red" : ""}>{r.days_waiting ?? "—"}{r.overdue ? " ⚑" : ""}</span> },
+        ]} />
+      </Section>
+
+      <Section title="Credit review queue" count={(dash.credit_review || []).length} hint="a gap over £1 — link a credit note by hand">
+        <ClaimRows rows={dash.credit_review} onOpen={onOpen} empty="No credits to review." cols={[
+          { key: "claim_ref", label: "Ref", render: refCell },
+          { key: "supplier", label: "Supplier" },
+          { key: "owed_gbp", label: "Gap", num: true, render: (r) => <b className="th-red">{money(r.owed_gbp)}</b> },
+          { key: "days_waiting", label: "Days", num: true, render: (r) => r.days_waiting ?? "—" },
+        ]} />
+      </Section>
+
+      {(dash.not_synced || []).length > 0 && (
+        <Section title="Not synced to Monday" count={dash.not_synced.length} hint="last write failed — open and save to retry">
+          <ClaimRows rows={dash.not_synced} onOpen={onOpen} cols={[
+            { key: "claim_ref", label: "Ref", render: refCell },
+            { key: "order", label: "Order", render: orderCell },
+            { key: "sync_error", label: "Error", render: (r) => <span className="th-red">{r.sync_error || "—"}</span> },
+          ]} />
+        </Section>
+      )}
+
+      <Section title="Monthly" hint="net cost, share reported after 48h, listing fixes">
+        {(dash.monthly || []).length === 0 ? <div className="sub">No claims yet.</div> : (
+          <div style={{ overflowX: "auto" }}>
+            <table className="mini">
+              <thead><tr><th>Month</th><th className="num">Claims</th><th className="num">Net cost</th><th className="num">After 48h</th><th className="num">Listing fixes</th><th>Top suppliers</th></tr></thead>
+              <tbody>
+                {dash.monthly.map((m) => (
+                  <tr key={m.month}>
+                    <td><b>{m.month}</b></td>
+                    <td className="num">{m.n_claims}</td>
+                    <td className="num">{money(m.net_cost_gbp)}</td>
+                    <td className="num">{m.pct_outside_48h == null ? "—" : `${m.pct_outside_48h}%`}</td>
+                    <td className="num">{m.listing_fixes || ""}</td>
+                    <td className="sub">{(m.suppliers || []).slice(0, 3).map((s) => `${s.supplier} (${s.n})`).join(", ")}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Section>
+
+      <div className="sub" style={{ fontSize: 11, marginTop: 4 }}>
+        Daily digest + auto-chases aren’t sending yet — these are the live conditions they’ll use (thresholds provisional). Generated {dash.generated_at ? String(dash.generated_at).slice(0, 16).replace("T", " ") : ""}.
+      </div>
     </div>
   );
 }

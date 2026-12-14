@@ -493,3 +493,220 @@ def backfill_from_monday(order_no: str, ctype: str | None = None) -> dict:
         patch_claim(claim["id"], {"stage": mapped}, actor="tradehub")
         claim = claim_full(claim["id"])
     return {"claim": claim, "monday_label": label}
+
+
+# --- Phase 2: dashboard + alerts -----------------------------------------------------------------
+# Thresholds (working days unless marked calendar) — proposals from the spec, confirm with Daniela.
+GONE_QUIET_WD = 2          # customer silent > 2 working days
+DELAYED_WD = 5             # customer silent >= 5 working days -> Delayed Resolution
+SUPPLIER_NOREPLY_WD = 2    # supplier not replied 2 working days after we contacted them
+DECISION_WD = 1            # decision_needed open > 1 working day
+RETURN_COLLECT_WD = 5      # return approved >= 5 working days, no collection date
+REFUND_RETURN_DAYS = 10    # goods returned, no refund after 10 calendar days (legal limit 14)
+CREDIT_OVERDUE_DAYS = 14   # 14 calendar days in awaiting_credit
+CREDIT_GAP = 1.0           # a credit gap over £1 queues for manual review
+
+_STAGE_ORDER = ["new", "acknowledged", "with_supplier", "awaiting_customer", "outcome_agreed",
+                "replacement_sent", "refund_due", "awaiting_credit",
+                "return_requested", "return_approved", "collection_booked", "returned"]
+
+
+def _as_dt(s):
+    if not s:
+        return None
+    try:
+        d = _dt.datetime.fromisoformat(str(s).replace("Z", "+00:00"))
+    except Exception:  # noqa: BLE001
+        try:
+            d = _dt.datetime.fromisoformat(str(s)[:10])
+        except Exception:  # noqa: BLE001
+            return None
+    return d.replace(tzinfo=_dt.timezone.utc) if d.tzinfo is None else d
+
+
+def _cal_days_since(s):
+    d = _as_dt(s)
+    if not d:
+        return None
+    return (_dt.datetime.now(_dt.timezone.utc) - d).days
+
+
+def _working_days_since(s):
+    d = _as_dt(s)
+    if not d:
+        return None
+    cur, end, n = d.date(), _dt.datetime.now(_dt.timezone.utc).date(), 0
+    while cur < end:
+        cur += _dt.timedelta(days=1)
+        if cur.weekday() < 5:
+            n += 1
+    return n
+
+
+def _card(c: dict, **extra) -> dict:
+    """Compact per-claim shape for a dashboard list."""
+    out = {k: c.get(k) for k in ("id", "claim_ref", "order_no", "sub_order", "customer_name",
+                                 "supplier", "type", "stage", "owner", "decision_needed",
+                                 "next_action", "next_action_due", "synced")}
+    out.update(extra)
+    return out
+
+
+def _silence_since(c: dict):
+    """When the customer last heard from / updated us — falls back to report date."""
+    return c.get("customer_last_updated_at") or c.get("reported_at")
+
+
+def _awaiting_credit_since(c: dict) -> str | None:
+    """When the claim entered awaiting_credit — from the latest stage-change event, else updated_at."""
+    try:
+        for ev in sdb.claim_events_for(c["id"]):   # newest first
+            if ev.get("kind") == "stage_change" and str(ev.get("summary", "")).endswith("awaiting_credit"):
+                return ev.get("at")
+    except Exception:  # noqa: BLE001
+        pass
+    return c.get("updated_at")
+
+
+def dashboard() -> dict:
+    """The claims dashboard: 7 live views + the 9 alert conditions (data only; sending is wired
+    separately). One claims pull; per-claim event lookups only for the awaiting_credit set."""
+    rows = sdb.claims_list(limit=1000)
+    today = _dt.date.today().isoformat()
+    open_rows = [c for c in rows if (c.get("stage") or "") != "closed"]
+
+    # 1. Today — decision needed, or a next action due today/overdue
+    today_view = []
+    for c in open_rows:
+        due = (c.get("next_action_due") or "")[:10]
+        if c.get("decision_needed") or (due and due <= today):
+            today_view.append(_card(c, due=due or None, age_days=_cal_days_since(c.get("reported_at"))))
+    today_view.sort(key=lambda x: (x.get("decision_needed") is None, x.get("age_days") or 0), reverse=True)
+
+    # 2. Gone quiet — customer silent > 2 working days
+    quiet = []
+    for c in open_rows:
+        wd = _working_days_since(_silence_since(c))
+        if wd is not None and wd > GONE_QUIET_WD:
+            quiet.append(_card(c, silence_wd=wd, last_customer=_silence_since(c)))
+    quiet.sort(key=lambda x: x.get("silence_wd") or 0, reverse=True)
+
+    # 3. Pipeline — open claims by stage x supplier (counts)
+    suppliers = sorted({(c.get("supplier") or "—") for c in open_rows})
+    grid, stage_tot = {}, {}
+    for c in open_rows:
+        st, sup = (c.get("stage") or "new"), (c.get("supplier") or "—")
+        grid.setdefault(st, {}).setdefault(sup, 0)
+        grid[st][sup] += 1
+        stage_tot[st] = stage_tot.get(st, 0) + 1
+    stages_present = [s for s in _STAGE_ORDER if s in grid] + [s for s in grid if s not in _STAGE_ORDER]
+    pipeline = {"stages": stages_present, "suppliers": suppliers, "grid": grid,
+                "stage_totals": stage_tot, "total": len(open_rows)}
+
+    # 4. Money owed back — awaiting_credit aging
+    money_owed, credit_review = [], []
+    for c in rows:
+        if (c.get("stage") or "") != "awaiting_credit":
+            continue
+        exp = float(c.get("credit_expected_gbp") or 0)
+        rec = float(c.get("credit_received_gbp") or 0)
+        owed = round(exp - rec, 2)
+        since = _awaiting_credit_since(c)
+        days = _cal_days_since(since)
+        item = _card(c, credit_expected_gbp=exp, credit_received_gbp=rec, owed_gbp=owed,
+                     days_waiting=days, overdue=(days is not None and days >= CREDIT_OVERDUE_DAYS),
+                     since=since)
+        money_owed.append(item)
+        if owed > CREDIT_GAP:   # 5. Credit review queue (proxy until invoice-matching feeds it)
+            credit_review.append(item)
+    money_owed.sort(key=lambda x: x.get("owed_gbp") or 0, reverse=True)
+    credit_review.sort(key=lambda x: x.get("days_waiting") or 0, reverse=True)
+
+    # 6. Not synced — last Monday write failed
+    not_synced = [_card(c, sync_error=c.get("sync_error"), since=c.get("updated_at"))
+                  for c in rows if c.get("synced") is False]
+    not_synced.sort(key=lambda x: x.get("since") or "")
+
+    # 7. Monthly — by month: net cost, 48h breach share, listing fixes, supplier split
+    months: dict[str, dict] = {}
+    for c in rows:
+        mk = (c.get("reported_at") or c.get("created_at") or "")[:7]
+        if len(mk) != 7:
+            continue
+        m = months.setdefault(mk, {"month": mk, "n_claims": 0, "net_cost_gbp": 0.0,
+                                   "n_with_48h": 0, "n_outside_48h": 0, "listing_fixes": 0,
+                                   "_sup": {}})
+        m["n_claims"] += 1
+        m["net_cost_gbp"] += float(c.get("net_cost_gbp") or 0)
+        if c.get("within_48h") is True:
+            m["n_with_48h"] += 1
+        elif c.get("within_48h") is False:
+            m["n_outside_48h"] += 1
+        if c.get("listing_fix_needed"):
+            m["listing_fixes"] += 1
+        sup = c.get("supplier") or "—"
+        sd = m["_sup"].setdefault(sup, {"supplier": sup, "n": 0, "net_cost_gbp": 0.0})
+        sd["n"] += 1
+        sd["net_cost_gbp"] += float(c.get("net_cost_gbp") or 0)
+    monthly = []
+    for mk in sorted(months, reverse=True):
+        m = months[mk]
+        graded = m["n_with_48h"] + m["n_outside_48h"]
+        m["pct_outside_48h"] = round(100.0 * m["n_outside_48h"] / graded, 1) if graded else None
+        m["net_cost_gbp"] = round(m["net_cost_gbp"], 2)
+        m["suppliers"] = sorted(m.pop("_sup").values(), key=lambda s: s["net_cost_gbp"], reverse=True)
+        for s in m["suppliers"]:
+            s["net_cost_gbp"] = round(s["net_cost_gbp"], 2)
+        monthly.append(m)
+
+    # --- alerts (data the daily digest will send; sending/auto-actions wired separately) ---------
+    supplier_no_reply, decision_waiting, delayed, return_not_collected, refund_overdue, listing = \
+        [], [], [], [], [], []
+    for c in open_rows:
+        contacted = c.get("supplier_last_contacted_at")
+        reply = c.get("supplier_last_reply_at")
+        if contacted and (not reply or _as_dt(reply) < _as_dt(contacted)):
+            wd = _working_days_since(contacted)
+            if wd is not None and wd >= SUPPLIER_NOREPLY_WD:
+                supplier_no_reply.append(_card(c, supplier_silence_wd=wd))
+        if c.get("decision_needed"):
+            wd = _working_days_since(c.get("updated_at"))
+            if wd is not None and wd >= DECISION_WD:
+                decision_waiting.append(_card(c, decision_wd=wd))
+        qwd = _working_days_since(_silence_since(c))
+        if qwd is not None and qwd >= DELAYED_WD:
+            delayed.append(_card(c, silence_wd=qwd))
+        if c.get("type") == "return" and c.get("stage") == "return_approved" and not c.get("collection_date"):
+            wd = _working_days_since(c.get("updated_at"))
+            if wd is not None and wd >= RETURN_COLLECT_WD:
+                return_not_collected.append(_card(c, approved_wd=wd))
+        if c.get("type") == "return" and c.get("stage") == "returned" \
+                and not float(c.get("refund_gbp") or 0):
+            d = _cal_days_since(c.get("updated_at"))
+            if d is not None and d >= REFUND_RETURN_DAYS:
+                refund_overdue.append(_card(c, days_since_return=d))
+        if c.get("listing_fix_needed"):
+            listing.append(_card(c))
+    supplier_credit_overdue = [i for i in money_owed if i.get("overdue")]
+
+    alerts = {
+        "supplier_no_reply": supplier_no_reply,
+        "decision_waiting": decision_waiting,
+        "customer_gone_quiet": quiet,
+        "delayed_resolution": delayed,
+        "return_not_collected": return_not_collected,
+        "refund_overdue": refund_overdue,
+        "supplier_credit_overdue": supplier_credit_overdue,
+        "listing_fix_needed": listing,
+    }
+    counts = {
+        "open": len(open_rows), "today": len(today_view), "gone_quiet": len(quiet),
+        "awaiting_credit": len(money_owed), "credit_review": len(credit_review),
+        "not_synced": len(not_synced), "decisions": sum(1 for c in open_rows if c.get("decision_needed")),
+        "owed_total_gbp": round(sum(i.get("owed_gbp") or 0 for i in money_owed), 2),
+    }
+    return {
+        "generated_at": _now(), "today": today_view, "gone_quiet": quiet, "pipeline": pipeline,
+        "money_owed": money_owed, "credit_review": credit_review, "not_synced": not_synced,
+        "monthly": monthly, "alerts": alerts, "counts": counts,
+    }
