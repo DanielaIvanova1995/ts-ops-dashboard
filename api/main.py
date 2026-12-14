@@ -2410,11 +2410,20 @@ def recon_upcoming(due_window: int = 14):
             key = (b.get("date") or b.get("due") or "")[:7]
             if len(key) != 7:
                 key = "unknown"
-            m = _mon.setdefault(key, {"month": key, "total": 0.0, "overdue_total": 0.0, "n_bills": 0})
+            m = _mon.setdefault(key, {"month": key, "total": 0.0, "overdue_total": 0.0,
+                                      "n_bills": 0, "_sup": {}})
+            od = bool(b.get("overdue"))
             m["total"] += b["balance"]
-            if b.get("overdue"):
+            if od:
                 m["overdue_total"] += b["balance"]
             m["n_bills"] += 1
+            sm = m["_sup"].setdefault(s["vendor_id"], {
+                "vendor_id": s["vendor_id"], "vendor_name": s["vendor_name"],
+                "total": 0.0, "overdue_total": 0.0, "n_bills": 0})
+            sm["total"] += b["balance"]
+            if od:
+                sm["overdue_total"] += b["balance"]
+            sm["n_bills"] += 1
 
     def _mlabel(k):
         if k == "unknown":
@@ -2431,6 +2440,13 @@ def recon_upcoming(due_window: int = 14):
         m["is_current"] = (k == this_month)
         m["overdue"] = bool(m["overdue_total"] > 0.005)              # any of the month past its due date
         m["fully_overdue"] = bool(m["total"] > 0 and m["overdue_total"] >= m["total"] - 0.005)
+        sups = []
+        for sm in m.pop("_sup", {}).values():
+            sm["total"] = round(sm["total"], 2)
+            sm["overdue_total"] = round(sm["overdue_total"], 2)
+            sups.append(sm)
+        sups.sort(key=lambda x: -x["total"])          # biggest supplier first
+        m["suppliers"] = sups
         by_month.append(m)
 
     return {

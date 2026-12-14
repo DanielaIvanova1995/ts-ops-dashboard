@@ -969,6 +969,7 @@ function UpcomingPayments({ jsonFetch, saved, openSaved, onNotice, needPin, vend
   const [showSettings, setShowSettings] = useState(false);
   const [openV, setOpenV] = useState(() => new Set());   // vendor_ids whose bills are expanded
   const toggleV = (v) => setOpenV((s) => { const n = new Set(s); n.has(v) ? n.delete(v) : n.add(v); return n; });
+  const [openMonth, setOpenMonth] = useState(null);      // which month's supplier breakdown is open
   const [showLog, setShowLog] = useState(false);          // the "log a quick payment" form
   const [logForm, setLogForm] = useState({ vendor_name: "", vendor_id: "", amount: "", date: "", reference: "", note: "" });
   const [logging, setLogging] = useState(false);
@@ -1086,27 +1087,64 @@ function UpcomingPayments({ jsonFetch, saved, openSaved, onNotice, needPin, vend
           {Array.isArray(data.by_month) && data.by_month.length > 0 && (
             <div style={{ marginTop: 14 }}>
               <div className="sub" style={{ fontSize: 10.5, textTransform: "uppercase", letterSpacing: 0.4, marginBottom: 6 }}>
-                Due by month <span style={{ textTransform: "none", letterSpacing: 0, opacity: 0.7 }}>— months in the past are overdue (red)</span>
+                Due by month <span style={{ textTransform: "none", letterSpacing: 0, opacity: 0.7 }}>— overdue months in red; click a month to see which suppliers</span>
               </div>
               <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                {data.by_month.map((m) => (
-                  <div key={m.month} style={{
-                    display: "flex", flexDirection: "column", gap: 2, padding: "8px 12px", minWidth: 118,
-                    borderRadius: 9,
-                    background: m.overdue ? "rgba(229,72,77,0.08)" : "rgba(127,127,127,0.05)",
-                    border: m.overdue ? "1px solid rgba(229,72,77,0.45)" : (m.is_current ? "1px solid rgba(127,127,127,0.35)" : "1px solid rgba(127,127,127,0.16)"),
-                  }}>
+                {data.by_month.map((m) => {
+                  const isOpen = openMonth === m.month;
+                  return (
+                  <button key={m.month} type="button"
+                    onClick={() => setOpenMonth(isOpen ? null : m.month)}
+                    title="Click to see the suppliers in this month"
+                    style={{
+                      display: "flex", flexDirection: "column", gap: 2, padding: "8px 12px", minWidth: 118,
+                      borderRadius: 9, cursor: "pointer", textAlign: "left", font: "inherit",
+                      background: isOpen ? "rgba(127,127,127,0.14)" : (m.overdue ? "rgba(229,72,77,0.08)" : "rgba(127,127,127,0.05)"),
+                      border: m.overdue ? "1px solid rgba(229,72,77,0.45)" : (m.is_current ? "1px solid rgba(127,127,127,0.35)" : "1px solid rgba(127,127,127,0.16)"),
+                      outline: isOpen ? "2px solid rgba(127,127,127,0.45)" : "none",
+                    }}>
                     <span className="sub" style={{ fontSize: 10.5, textTransform: "uppercase", letterSpacing: 0.4, whiteSpace: "nowrap" }}>
-                      {m.label}{m.is_current ? " · now" : ""}
+                      {m.label}{m.is_current ? " · now" : ""} <span style={{ opacity: 0.6 }}>{isOpen ? "▾" : "▸"}</span>
                     </span>
                     <span style={{ fontSize: 17, fontWeight: 700 }} className={m.overdue ? "th-red" : ""}>{money(m.total)}</span>
                     {m.overdue_total > 0 ? (
                       <span className="th-red" style={{ fontSize: 11, fontWeight: 600 }}>{m.fully_overdue ? "all overdue" : `${money(m.overdue_total)} overdue`}</span>
                     ) : null}
                     <span className="sub" style={{ fontSize: 10.5 }}>{m.n_bills} invoice{m.n_bills === 1 ? "" : "s"}</span>
-                  </div>
-                ))}
+                  </button>
+                  );
+                })}
               </div>
+              {openMonth && (() => {
+                const mm = data.by_month.find((x) => x.month === openMonth);
+                const sups = (mm && mm.suppliers) || [];
+                if (!mm) return null;
+                return (
+                  <div style={{ marginTop: 8, border: "1px solid rgba(127,127,127,0.22)", borderRadius: 10, padding: "10px 12px", background: "rgba(127,127,127,0.04)" }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6 }}>
+                      <b>{mm.label}</b>
+                      <span className="sub">{sups.length} supplier{sups.length === 1 ? "" : "s"} · {money(mm.total)}{mm.overdue_total > 0 ? <> · <span className="th-red">{money(mm.overdue_total)} overdue</span></> : null}</span>
+                      <span style={{ flex: 1 }} />
+                      <button className="btn ghost" onClick={() => setOpenMonth(null)}>Close</button>
+                    </div>
+                    <div style={{ overflowX: "auto" }}>
+                      <table className="mini">
+                        <thead><tr><th>Supplier</th><th className="num">Invoices</th><th className="num">Due</th><th className="num">Overdue</th></tr></thead>
+                        <tbody>
+                          {sups.map((sp) => (
+                            <tr key={sp.vendor_id || sp.vendor_name}>
+                              <td><b>{sp.vendor_name || "—"}</b></td>
+                              <td className="num">{sp.n_bills}</td>
+                              <td className="num">{money(sp.total)}</td>
+                              <td className="num">{sp.overdue_total > 0 ? <span className="th-red">{money(sp.overdue_total)}</span> : "—"}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
           )}
 
