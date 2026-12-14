@@ -2398,9 +2398,44 @@ def recon_upcoming(due_window: int = 14):
         to_approve = []
     to_approve.sort(key=lambda r: (r.get("invoice_date") or r.get("logged") or "9999"))
 
+    # 4) Month breakdown — how much is owed per INVOICE month across the VISIBLE suppliers, and how
+    # much of each month is overdue. "Overdue" comes from the per-bill overdue flag (its due date has
+    # passed — or, when QB has no due date, its invoice month is already past), never from assuming a
+    # past month is overdue. A month is shown red on the page when any of it is overdue.
+    import calendar as _cal
+    this_month = today.strftime("%Y-%m")
+    _mon: dict[str, dict] = {}
+    for s in suppliers:
+        for b in s["bills"]:
+            key = (b.get("date") or b.get("due") or "")[:7]
+            if len(key) != 7:
+                key = "unknown"
+            m = _mon.setdefault(key, {"month": key, "total": 0.0, "overdue_total": 0.0, "n_bills": 0})
+            m["total"] += b["balance"]
+            if b.get("overdue"):
+                m["overdue_total"] += b["balance"]
+            m["n_bills"] += 1
+
+    def _mlabel(k):
+        if k == "unknown":
+            return "No date"
+        y, mn = k.split("-")
+        return f"{_cal.month_name[int(mn)]} {y}"
+
+    by_month = []
+    for k in sorted(_mon):
+        m = _mon[k]
+        m["label"] = _mlabel(k)
+        m["total"] = round(m["total"], 2)
+        m["overdue_total"] = round(m["overdue_total"], 2)
+        m["is_current"] = (k == this_month)
+        m["overdue"] = bool(m["overdue_total"] > 0.005)              # any of the month past its due date
+        m["fully_overdue"] = bool(m["total"] > 0 and m["overdue_total"] >= m["total"] - 0.005)
+        by_month.append(m)
+
     return {
         "ok": True, "generated_at": _dt.datetime.now().isoformat(timespec="seconds"),
-        "due_window": due_window,
+        "due_window": due_window, "by_month": by_month,
         "totals": {
             "open_total": round(tot_open, 2), "overdue_total": round(tot_overdue, 2),
             "due7_total": round(tot_due7, 2), "due_window_total": round(tot_duewin, 2),

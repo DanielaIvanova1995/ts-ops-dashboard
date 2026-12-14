@@ -1083,6 +1083,33 @@ function UpcomingPayments({ jsonFetch, saved, openSaved, onNotice, needPin, vend
             {t.manual_open_total > 0 ? stat("On account", money(t.manual_open_total), "") : null}
           </div>
 
+          {Array.isArray(data.by_month) && data.by_month.length > 0 && (
+            <div style={{ marginTop: 14 }}>
+              <div className="sub" style={{ fontSize: 10.5, textTransform: "uppercase", letterSpacing: 0.4, marginBottom: 6 }}>
+                Due by month <span style={{ textTransform: "none", letterSpacing: 0, opacity: 0.7 }}>— months in the past are overdue (red)</span>
+              </div>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                {data.by_month.map((m) => (
+                  <div key={m.month} style={{
+                    display: "flex", flexDirection: "column", gap: 2, padding: "8px 12px", minWidth: 118,
+                    borderRadius: 9,
+                    background: m.overdue ? "rgba(229,72,77,0.08)" : "rgba(127,127,127,0.05)",
+                    border: m.overdue ? "1px solid rgba(229,72,77,0.45)" : (m.is_current ? "1px solid rgba(127,127,127,0.35)" : "1px solid rgba(127,127,127,0.16)"),
+                  }}>
+                    <span className="sub" style={{ fontSize: 10.5, textTransform: "uppercase", letterSpacing: 0.4, whiteSpace: "nowrap" }}>
+                      {m.label}{m.is_current ? " · now" : ""}
+                    </span>
+                    <span style={{ fontSize: 17, fontWeight: 700 }} className={m.overdue ? "th-red" : ""}>{money(m.total)}</span>
+                    {m.overdue_total > 0 ? (
+                      <span className="th-red" style={{ fontSize: 11, fontWeight: 600 }}>{m.fully_overdue ? "all overdue" : `${money(m.overdue_total)} overdue`}</span>
+                    ) : null}
+                    <span className="sub" style={{ fontSize: 10.5 }}>{m.n_bills} invoice{m.n_bills === 1 ? "" : "s"}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           {t.n_to_approve > 0 && (
             <div className="route-msg warn" style={{ marginTop: 12 }}>
               <div><b>{t.n_to_approve} invoice{t.n_to_approve === 1 ? "" : "s"}</b> ({money(t.to_approve_total)}) are already due but <b>not yet approved to QuickBooks</b> — approve them so they join the pay run.</div>
