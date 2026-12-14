@@ -1213,13 +1213,14 @@ def check_invoice(parsed, supplier_name, order, pidx, tidx, cidx, carron_ship=No
         exp, tot = order[k]["qty"], inv_qty.get(k)
         if exp is None or tot is None:
             continue
-        # Molan per-m² polycarbonate: they invoice by AREA, we order by SHEET, so reconcile the
-        # invoiced m² against sheets × the sheet size (e.g. 7 × 2000×700mm = 9.8 m²) instead of
-        # flagging '9.8 vs 7'. The sheet size comes from the 'WIDTH x HEIGHT mm' in the name, which
-        # covers the newer dimension-suffixed SKUs (PM10CLGSQ-3000x1200mm) too. Only flag when the
-        # invoiced figure matches NEITHER the plain sheet count NOR the area, so a genuine qty-4 line
-        # still passes (Daniela 2026-11-23: '14.4 vs 4' was 4 × 3000×1200mm = 14.4 m²).
-        if norm_code(supplier) == "molan":
+        # Per-m² polycarbonate (Molan AND Storm): they invoice by AREA, we order by SHEET, so
+        # reconcile the invoiced m² against sheets × the sheet size (e.g. 7 × 2000×700mm = 9.8 m²)
+        # instead of flagging '9.8 vs 7'. The sheet size comes from the 'WIDTH x HEIGHT mm' in the
+        # name, which covers the newer dimension-suffixed SKUs (PM10CLGSQ-3000x1200mm) too. Only flag
+        # when the invoiced figure matches NEITHER the plain sheet count NOR the area, so a genuine
+        # qty-4 line still passes (Daniela 2026-11-23: '14.4 vs 4' was 4 × 3000×1200mm = 14.4 m²).
+        # Storm example (Daniela 2026-12-14): SI00087205 invoiced 10.5 m² = 2 sheets × 2100×2500mm.
+        if norm_code(supplier) in ("molan", "storm"):
             area = sheet_sqm(order[k].get("name"))
             if is_persqm_poly(order[k].get("sku")) or area:
                 if int(round(tot)) == exp:

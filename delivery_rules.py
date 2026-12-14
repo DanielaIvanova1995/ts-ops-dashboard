@@ -49,7 +49,7 @@ FLAT = {
     "chasehardware": (10.00, None), "bricklink": (16.99, 100),
     "markovitz": (35.00, 350),          # £35 under £350 net, free over
     "edmundson": (10.00, None),         # £10 + VAT per delivery, to us AND to customer (Daniela 2026-11-10)
-    "storm": (21.00, None),             # £21 + VAT per delivery (Daniela 2026-11-10)
+    "storm": (22.00, None),             # £22 + VAT per delivery (Daniela 2026-12-14; was £21)
     "huwsgray": (25.00, 150),           # £25 for orders under £150, free over (Daniela 2026-11-24)
     "wallsandfloors": (40.00, 399),     # £40 + VAT under £399 ex-VAT, carriage-included over (Daniela 2026-11-25)
 }
