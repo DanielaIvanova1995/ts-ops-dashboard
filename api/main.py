@@ -3592,6 +3592,177 @@ def aftersales_save_general(body: AftersalesGeneralIn):
         raise HTTPException(status_code=502, detail=f"Couldn't save: {e}")
 
 
+# ---- Claims (Aftersales) Module — Phase 1 -----------------------------------------------------
+# System of record for aftersales claims + returns. Record, lifecycle and money live here
+# (Supabase, see docs/SUPABASE_CLAIMS.md); Monday only shows the case. No email is ever sent from
+# here. The intake skill POSTs with a Bearer intake token; the hub UI uses the shared access key.
+_INTAKE_KEY = (os.environ.get("TRADEHUB_INTAKE_KEY") or "").strip()
+
+
+def require_claims(request: Request, authorization: str | None = Header(default=None),
+                   x_tradehub_key: str | None = Header(default=None)):
+    """Intake skill (Authorization: Bearer <TRADEHUB_INTAKE_KEY>) OR the normal hub auth."""
+    if _INTAKE_KEY and authorization:
+        tok = authorization[7:].strip() if authorization[:7].lower() == "bearer " else authorization.strip()
+        if hmac.compare_digest(tok, _INTAKE_KEY):
+            return
+    return require_key(request, x_tradehub_key)
+
+
+class ClaimIn(BaseModel):
+    order_no: str
+    type: str
+    sub_order: str | None = None
+    customer_name: str | None = None
+    customer_email: str | None = None
+    supplier: str | None = None
+    reported_at: str | None = None
+    reported_at_delivery: bool = False
+    delivered_at: str | None = None
+    photos: str | None = None
+    source_message_ids: list[str] | None = None
+    lines: list[dict] | None = None
+
+
+class ClaimEventIn(BaseModel):
+    kind: str
+    summary: str
+    actor: str = "skill"
+    ref: str | None = None
+
+
+class CreditLinkIn(BaseModel):
+    credit_note_no: str
+    amount_gbp: float
+    supplier: str | None = None
+    matched_by: str = "manual"
+    invoice_match_id: str | None = None
+
+
+class BackfillIn(BaseModel):
+    order_nos: list[str]
+    type: str | None = None
+
+
+@app.post("/api/claims", dependencies=[Depends(require_claims)])
+def claims_create(body: ClaimIn):
+    """Create a claim (or fold into an open duplicate); runs enrichment + Monday sync."""
+    import claims_core
+    payload = {
+        "order_no": body.order_no, "type": body.type, "sub_order": body.sub_order,
+        "customer_name": body.customer_name, "customer_email": body.customer_email,
+        "supplier": body.supplier, "reported_at": body.reported_at,
+        "reported_at_delivery": body.reported_at_delivery, "delivered_at": body.delivered_at,
+        "photos": body.photos, "source_message_ids": body.source_message_ids, "lines": body.lines,
+    }
+    try:
+        return claims_core.create_claim(payload, actor="skill")
+    except RuntimeError as e:
+        raise HTTPException(status_code=503, detail=str(e))
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(status_code=502, detail=f"Couldn't create claim: {e}")
+
+
+@app.get("/api/claims", dependencies=[Depends(require_key)])
+def claims_list(stage: str | None = None, supplier: str | None = None,
+                order_no: str | None = None, open: bool = False):
+    import supabase_db
+    if not supabase_db.configured():
+        return {"ok": True, "claims": []}
+    rows = supabase_db.claims_list(stage=stage, supplier=supplier, order_no=order_no, open_only=open)
+    return {"ok": True, "claims": rows}
+
+
+@app.get("/api/claims/{claim_id}", dependencies=[Depends(require_key)])
+def claims_get(claim_id: str):
+    import claims_core
+    claim = claims_core.claim_full(claim_id)
+    if not claim:
+        raise HTTPException(status_code=404, detail="Claim not found")
+    return {"ok": True, "claim": claim}
+
+
+@app.patch("/api/claims/{claim_id}", dependencies=[Depends(require_key)])
+def claims_patch(claim_id: str, body: dict):
+    import claims_core
+    try:
+        claim = claims_core.patch_claim(claim_id, body or {}, actor="tradehub")
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(status_code=502, detail=f"Couldn't update claim: {e}")
+    if not claim:
+        raise HTTPException(status_code=404, detail="Claim not found")
+    return {"ok": True, "claim": claim}
+
+
+@app.post("/api/claims/{claim_id}/events", dependencies=[Depends(require_claims)])
+def claims_add_event(claim_id: str, body: ClaimEventIn):
+    import claims_core
+    ev = claims_core.add_event(claim_id, body.kind, body.summary, actor=body.actor, ref=body.ref)
+    if ev is None:
+        raise HTTPException(status_code=404, detail="Claim not found")
+    return {"ok": True, "event": ev}
+
+
+@app.post("/api/claims/{claim_id}/credit-links", dependencies=[Depends(require_key_or_statements)])
+def claims_link_credit(claim_id: str, body: CreditLinkIn):
+    import claims_core
+    claim = claims_core.link_credit(claim_id, body.credit_note_no, body.amount_gbp,
+                                    supplier=body.supplier, matched_by=body.matched_by,
+                                    invoice_match_id=body.invoice_match_id)
+    if not claim:
+        raise HTTPException(status_code=404, detail="Claim not found")
+    return {"ok": True, "claim": claim}
+
+
+@app.post("/api/claims/backfill", dependencies=[Depends(require_key)])
+def claims_backfill(body: BackfillIn):
+    """Mirror existing Monday aftersales items into claims (the 8-Dec backfill). No Monday writes."""
+    import claims_core
+    out = []
+    for ono in (body.order_nos or []):
+        try:
+            out.append({"order_no": ono, **claims_core.backfill_from_monday(ono, body.type)})
+        except Exception as e:  # noqa: BLE001
+            out.append({"order_no": ono, "error": str(e)})
+    return {"ok": True, "results": out}
+
+
+def _verify_monday_jwt(token: str, secret: str) -> bool:
+    """Minimal HS256 check of the JWT Monday sends in the Authorization header."""
+    import base64
+    import hashlib
+    try:
+        tok = token[7:].strip() if token[:7].lower() == "bearer " else token.strip()
+        head, pay, sig = tok.split(".")
+        signing = (head + "." + pay).encode()
+        expected = base64.urlsafe_b64encode(
+            hmac.new(secret.encode(), signing, hashlib.sha256).digest()).rstrip(b"=")
+        return hmac.compare_digest(expected, sig.encode())
+    except Exception:  # noqa: BLE001
+        return False
+
+
+@app.post("/api/monday/webhook")
+async def monday_webhook(request: Request):
+    """Monday 'column value changed' for AfterSales / Customer Stage. Echoes the setup challenge."""
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        body = {}
+    if isinstance(body, dict) and "challenge" in body:
+        return {"challenge": body["challenge"]}
+    secret = (os.environ.get("MONDAY_SIGNING_SECRET") or "").strip()
+    if secret and not _verify_monday_jwt(request.headers.get("authorization") or "", secret):
+        raise HTTPException(status_code=401, detail="Bad Monday signature")
+    import claims_core
+    try:
+        return claims_core.handle_monday_webhook(body)
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(status_code=502, detail=f"Webhook error: {e}")
+
+
 # ---- Review Requests -------------------------------------------------------------------------
 import threading as _threading
 import time as _time

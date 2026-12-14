@@ -872,3 +872,150 @@ def site_tasks_summary(kind: str | None = None) -> dict:
         if r.get("fixable") == "claude":
             claude += 1
     return {"open": len(rows), "high": high, "claude_fixable": claude, "by_check": by_check}
+
+
+# ===========================================================================
+# CLAIMS (Aftersales) — Claims Module Phase 1. See docs/SUPABASE_CLAIMS.md for
+# the table DDL. Every helper is gated by configured() and best-effort, like
+# the rest of this module. Five tables: claims, claim_lines, claim_events,
+# claim_credit_links, supplier_return_terms.
+# ===========================================================================
+def claim_insert(row: dict) -> dict | None:
+    """Insert a claim row; return the stored row (with its uuid) or None."""
+    if not configured():
+        return None
+    r = _client().table("claims").insert(_json_safe(row)).execute()
+    data = r.data or []
+    return data[0] if data else None
+
+
+def claim_get(claim_id: str) -> dict | None:
+    if not configured():
+        return None
+    r = _client().table("claims").select("*").eq("id", str(claim_id)).limit(1).execute()
+    data = r.data or []
+    return data[0] if data else None
+
+
+def claim_update(claim_id: str, fields: dict) -> dict | None:
+    """Patch a claim; returns the updated row or None."""
+    if not configured():
+        return None
+    patch = _json_safe(dict(fields))
+    patch["updated_at"] = _now()
+    r = _client().table("claims").update(patch).eq("id", str(claim_id)).execute()
+    data = r.data or []
+    return data[0] if data else None
+
+
+def claims_list(stage: str | None = None, supplier: str | None = None,
+                order_no: str | None = None, open_only: bool = False,
+                limit: int = 500) -> list:
+    """List claims with optional filters. open_only excludes stage='closed'."""
+    if not configured():
+        return []
+    q = _client().table("claims").select("*")
+    if stage:
+        q = q.eq("stage", stage)
+    if supplier:
+        q = q.eq("supplier", supplier)
+    if order_no:
+        q = q.eq("order_no", str(order_no))
+    if open_only:
+        q = q.neq("stage", "closed")
+    q = q.order("created_at", desc=True).limit(int(limit))
+    return q.execute().data or []
+
+
+def claims_open_for_order(order_no: str) -> list:
+    """Every OPEN claim whose base order number matches (for dedupe + credit linking)."""
+    if not configured() or not (order_no or "").strip():
+        return []
+    r = (_client().table("claims").select("*")
+         .eq("order_no", str(order_no).strip()).neq("stage", "closed")
+         .limit(50).execute())
+    return r.data or []
+
+
+def claim_count() -> int:
+    """Total claims — used to mint the next CL-##### human ref."""
+    if not configured():
+        return 0
+    try:
+        r = _client().table("claims").select("id", count="exact").limit(1).execute()
+        return int(r.count or 0)
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+def claim_line_insert(row: dict) -> dict | None:
+    if not configured():
+        return None
+    r = _client().table("claim_lines").insert(_json_safe(row)).execute()
+    data = r.data or []
+    return data[0] if data else None
+
+
+def claim_lines_for(claim_id: str) -> list:
+    if not configured():
+        return []
+    return (_client().table("claim_lines").select("*")
+            .eq("claim_id", str(claim_id)).execute().data or [])
+
+
+def claim_event_insert(row: dict) -> dict | None:
+    if not configured():
+        return None
+    row = dict(row)
+    row.setdefault("at", _now())
+    r = _client().table("claim_events").insert(_json_safe(row)).execute()
+    data = r.data or []
+    return data[0] if data else None
+
+
+def claim_events_for(claim_id: str, limit: int = 200) -> list:
+    if not configured():
+        return []
+    return (_client().table("claim_events").select("*")
+            .eq("claim_id", str(claim_id)).order("at", desc=True)
+            .limit(int(limit)).execute().data or [])
+
+
+def claim_credit_link_insert(row: dict) -> dict | None:
+    if not configured():
+        return None
+    r = _client().table("claim_credit_links").insert(_json_safe(row)).execute()
+    data = r.data or []
+    return data[0] if data else None
+
+
+def claim_credit_links_for(claim_id: str) -> list:
+    if not configured():
+        return []
+    return (_client().table("claim_credit_links").select("*")
+            .eq("claim_id", str(claim_id)).execute().data or [])
+
+
+def supplier_return_terms_get(supplier: str) -> dict | None:
+    if not configured() or not (supplier or "").strip():
+        return None
+    r = (_client().table("supplier_return_terms").select("*")
+         .eq("supplier", str(supplier).strip()).limit(1).execute())
+    data = r.data or []
+    return data[0] if data else None
+
+
+def supplier_return_terms_all() -> list:
+    if not configured():
+        return []
+    return _client().table("supplier_return_terms").select("*").limit(1000).execute().data or []
+
+
+def supplier_return_terms_set(supplier: str, fields: dict) -> bool:
+    if not configured() or not (supplier or "").strip():
+        return False
+    row = _json_safe(dict(fields))
+    row["supplier"] = str(supplier).strip()
+    row["updated_at"] = _now()
+    _client().table("supplier_return_terms").upsert(row, on_conflict="supplier").execute()
+    return True
