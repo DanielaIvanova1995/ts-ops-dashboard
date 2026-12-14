@@ -3672,6 +3672,14 @@ class LinkPendingIn(BaseModel):
     claim_id: str
 
 
+class ReturnTermsIn(BaseModel):
+    supplier: str
+    customer_restocking_pct: float | None = None
+    supplier_restocking_pct: float | None = None
+    accepts_returns: bool | None = None
+    notes: str | None = None
+
+
 @app.post("/api/claims", dependencies=[Depends(require_claims)])
 def claims_create(body: ClaimIn):
     """Create a claim (or fold into an open duplicate); runs enrichment + Monday sync."""
@@ -3779,6 +3787,22 @@ def claims_credit_pending_dismiss(pid: str):
     return {"ok": True}
 
 
+@app.get("/api/claims/return-terms", dependencies=[Depends(require_key)])
+def claims_return_terms():
+    import supabase_db, claims_core
+    if not supabase_db.configured():
+        return {"ok": True, "terms": []}
+    return {"ok": True, "terms": claims_core.list_return_terms()}
+
+
+@app.post("/api/claims/return-terms", dependencies=[Depends(require_key)])
+def claims_return_terms_set(body: ReturnTermsIn):
+    import claims_core
+    fields = {k: v for k, v in body.dict().items() if k != "supplier" and v is not None}
+    ok = claims_core.set_return_terms(body.supplier, fields)
+    return {"ok": ok}
+
+
 @app.get("/api/claims/{claim_id}", dependencies=[Depends(require_key)])
 def claims_get(claim_id: str):
     import claims_core
@@ -3867,6 +3891,33 @@ async def monday_webhook(request: Request):
         return claims_core.handle_monday_webhook(body)
     except Exception as e:  # noqa: BLE001
         raise HTTPException(status_code=502, detail=f"Webhook error: {e}")
+
+
+@app.post("/api/shopify/returns-webhook")
+async def shopify_returns_webhook(request: Request):
+    """Shopify return request/approve -> create a return case. Verifies the Shopify HMAC when
+    SHOPIFY_WEBHOOK_SECRET is set. Idempotency is handled by claim dedupe on the order."""
+    raw = await request.body()
+    secret = (os.environ.get("SHOPIFY_WEBHOOK_SECRET") or "").strip()
+    if secret:
+        import base64
+        import hashlib
+        digest = base64.b64encode(hmac.new(secret.encode(), raw, hashlib.sha256).digest()).decode()
+        sent = request.headers.get("x-shopify-hmac-sha256") or ""
+        if not hmac.compare_digest(digest, sent):
+            raise HTTPException(status_code=401, detail="Bad Shopify signature")
+    import json as _json
+    import supabase_db, claims_core
+    if not supabase_db.configured():
+        return {"ok": True, "configured": False}
+    try:
+        body = _json.loads(raw.decode() or "{}")
+    except Exception:  # noqa: BLE001
+        body = {}
+    try:
+        return claims_core.create_return_from_shopify(body)
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(status_code=502, detail=f"Return webhook error: {e}")
 
 
 # ---- Review Requests -------------------------------------------------------------------------

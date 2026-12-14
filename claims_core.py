@@ -54,6 +54,17 @@ _LABEL_TO_STAGE = {
     "Case Closed No Review": "closed", "Case Closed Review": "closed",
 }
 
+# Monday Customer Stage label -> return stage (for the webhook; returns drive this column)
+_CUST_LABEL_TO_STAGE = {
+    "Return Request": "return_requested",
+    "Return Accepted - To Supplier": "return_approved",
+    "Return Accepted To Us": "return_approved",
+    "Returned to Supplier": "returned",
+    "Refund Required": "refund_due",
+    "Part Refund Required": "refund_due",
+    "Refunded": "awaiting_credit",
+}
+
 
 def _now() -> str:
     return _dt.datetime.now(_dt.timezone.utc).isoformat()
@@ -76,6 +87,68 @@ def _aftersales_label(claim: dict) -> str:
         return "Case Closed Review" if claim.get("review_requested") else "Case Closed No Review"
     # with_supplier / awaiting_customer / outcome_agreed / refund_due / awaiting_credit
     return "DG Still Working on it" if prefix == "DG" else "WG Still Working"
+
+
+# --- returns -------------------------------------------------------------------------------------
+# Customer Stage labels verified live on board 1786542990 (color_mktyyf7w). "Returned" (15) is a
+# deactivated label — never set it; use "Returned to Supplier".
+_RETURN_APPROVED_STAGES = {"return_approved", "collection_booked", "returned", "refund_due",
+                           "awaiting_credit"}
+# Known supplier restocking overrides (customer-facing %) until recorded in supplier_return_terms.
+_KNOWN_SUPPLIER_RESTOCK = {"nationalskirting": 40.0}
+
+
+def _customer_stage_label(claim: dict) -> str | None:
+    """Return-type claim's stage -> the board's Customer Stage label (existing labels only)."""
+    stage = (claim.get("stage") or "").strip()
+    to_us = (claim.get("return_to") or "").strip().upper() in ("TSO", "US")
+    if stage == "return_requested":
+        return "Return Request"
+    if stage in ("return_approved", "collection_booked"):
+        return "Return Accepted To Us" if to_us else "Return Accepted - To Supplier"
+    if stage == "returned":
+        return None if to_us else "Returned to Supplier"   # no active 'returned to us' label
+    if stage == "refund_due":
+        return "Refund Required"
+    if stage in ("awaiting_credit", "closed"):
+        return "Refunded"
+    return None
+
+
+def _return_policy(payload: dict, supplier: str | None, returned_sell: float,
+                   delivered_at, reported_at: str) -> dict:
+    """Return-window + restocking prefill. Returns {fields, decision}."""
+    fields: dict = {}
+    decision = None
+    if delivered_at:
+        try:
+            d = _dt.date.fromisoformat(str(delivered_at)[:10])
+            r = _dt.datetime.fromisoformat(reported_at.replace("Z", "+00:00")).date()
+            if (r - d).days > 14:
+                decision = "Outside 14 days?"
+        except Exception:  # noqa: BLE001
+            pass
+    terms = sdb.supplier_return_terms_get(supplier) if supplier else None
+    cust_pct = (terms or {}).get("customer_restocking_pct")
+    sup_pct = (terms or {}).get("supplier_restocking_pct")
+    accepts = (terms or {}).get("accepts_returns", True)
+    if cust_pct is None:
+        cust_pct = _KNOWN_SUPPLIER_RESTOCK.get(_norm_sup(supplier), 25.0)
+    cust_pct = float(cust_pct)
+    restock = round(returned_sell * cust_pct / 100.0, 2) if returned_sell else 0.0
+    gap = 0.0
+    if sup_pct is not None and float(sup_pct) > cust_pct and returned_sell:
+        gap = round(returned_sell * (float(sup_pct) - cust_pct) / 100.0, 2)
+    fields["restocking_fee_gbp"] = restock
+    fields["deductions_gbp"] = restock
+    fields["extra_cost_gbp"] = gap
+    fields["net_cost_gbp"] = gap
+    for k in ("return_reason", "unopened", "return_to"):
+        if payload.get(k) is not None:
+            fields[k] = payload.get(k)
+    if accepts is False:
+        decision = decision or "Supplier refuses returns — check"
+    return {"fields": fields, "decision": decision}
 
 
 # --- enrichment ----------------------------------------------------------------------------------
@@ -159,15 +232,29 @@ def sync_monday(claim: dict) -> tuple[bool, str | None]:
         return False, "no monday item"
     token = ds.get_token()
     errs = []
-    closed = (claim.get("stage") == "closed")
+    stage = claim.get("stage")
+    closed = (stage == "closed")
+    is_return = (claim.get("type") == "return")
+
+    # group + Group Location
     if closed:
         errs.append(_retry(lambda: ds.move_order_to_group(item, GRP_DELIVERED, token)))
         errs.append(_retry(lambda: ds.op_set_status(item, "", GROUP_LOC_COL, token)))
+    elif is_return and stage in _RETURN_APPROVED_STAGES:
+        errs.append(_retry(lambda: ds.move_order_to_group(item, GRP_RETURNS, token)))
+        errs.append(_retry(lambda: ds.op_set_status(item, "Aftersales", GROUP_LOC_COL, token)))
     else:
         errs.append(_retry(lambda: ds.move_order_to_group(item, GRP_AFTERSALES, token)))
         errs.append(_retry(lambda: ds.op_set_status(item, "Aftersales", GROUP_LOC_COL, token)))
-    errs.append(_retry(lambda: ds.op_set_status(item, _aftersales_label(claim),
-                                                AFTERSALES_COL, token)))
+
+    # status column: returns drive Customer Stage; claims drive AfterSales
+    if is_return:
+        cs = _customer_stage_label(claim)
+        if cs:
+            errs.append(_retry(lambda: ds.op_set_status(item, cs, CUST_STAGE_COL, token)))
+    else:
+        errs.append(_retry(lambda: ds.op_set_status(item, _aftersales_label(claim),
+                                                    AFTERSALES_COL, token)))
     etd = claim.get("replacement_etd")
     if etd:
         errs.append(_retry(lambda: ds.set_order_number(item, REPL_ETD_COL, str(etd), token)))
@@ -324,6 +411,22 @@ def create_claim(payload: dict, actor: str = "skill", sync: bool = True) -> dict
     if not monday_item_id:
         decision_needed = decision_needed or "Order not matched"
 
+    # --- returns: own start stage + policy (window + restocking prefill) ------------------------
+    stage = "new"
+    next_action = "Send customer acknowledgement"
+    ret_fields: dict = {}
+    if ctype == "return":
+        stage = "return_requested"
+        next_action = "Review return request"
+        returned_sell = 0.0
+        for bl in built_lines:
+            q = bl.get("qty_affected") or bl.get("qty_ordered") or 1
+            returned_sell += float(bl.get("unit_sell_gbp") or 0) * float(q or 1)
+        pol = _return_policy(payload, supplier, returned_sell, delivered_at, reported_at)
+        ret_fields = pol["fields"]
+        if pol.get("decision"):
+            decision_needed = decision_needed or pol["decision"]
+
     seq = sdb.claim_count() + 1
     row = {
         "claim_ref": "CL-%05d" % seq, "order_no": base, "sub_order": sub_order,
@@ -331,12 +434,13 @@ def create_claim(payload: dict, actor: str = "skill", sync: bool = True) -> dict
         "shopify_order_id": shopify_id, "customer_name": customer_name,
         "customer_email": customer_email, "type": ctype, "supplier": supplier,
         "reported_at": reported_at, "reported_at_delivery": reported_at_delivery,
-        "delivered_at": delivered_at, "within_48h": within_48h, "stage": "new",
+        "delivered_at": delivered_at, "within_48h": within_48h, "stage": stage,
         "photos": payload.get("photos"), "decision_needed": decision_needed,
-        "next_action": "Send customer acknowledgement",
+        "next_action": next_action,
         "source_message_ids": payload.get("source_message_ids") or None,
         "credit_received_gbp": 0,
     }
+    row.update(ret_fields)
     claim = sdb.claim_insert(row)
     if not claim:
         raise RuntimeError("Claims storage not configured (Supabase).")
@@ -361,7 +465,10 @@ def create_claim(payload: dict, actor: str = "skill", sync: bool = True) -> dict
 _PATCHABLE = {"stage", "resolution", "photos", "next_action", "next_action_due", "owner",
               "decision_needed", "refund_gbp", "extra_cost_gbp", "credit_expected_gbp",
               "replacement_etd", "listing_fix_needed", "review_requested", "supplier",
-              "supplier_route", "supplier_contact", "customer_name", "customer_email"}
+              "supplier_route", "supplier_contact", "customer_name", "customer_email",
+              # returns
+              "return_reason", "unopened", "return_to", "collection_date",
+              "restocking_fee_gbp", "deductions_gbp"}
 
 
 def patch_claim(claim_id: str, changes: dict, actor: str = "tradehub") -> dict | None:
@@ -508,6 +615,45 @@ def dismiss_pending_credit(pending_id: str) -> bool:
     return True
 
 
+# --- Phase 5: returns intake ---------------------------------------------------------------------
+def create_return_from_shopify(payload: dict) -> dict:
+    """Turn a Shopify return webhook into a return case. Shapes vary, so be defensive: resolve the
+    order number from order_id, pull a reason, and create a type=return claim. Line specifics are
+    left for staff — the case is what matters."""
+    body = payload or {}
+    ret = body.get("return") or body            # some topics nest under "return"
+    order_id = (ret.get("order_id") or body.get("order_id")
+                or ((ret.get("order") or {}).get("id")))
+    if not order_id:
+        return {"ok": False, "reason": "no order_id"}
+    shop = _shopify_lines(str(order_id).split("/")[-1])
+    order_name = (shop.get("name") or "").lstrip("#")
+    if not order_name:
+        return {"ok": False, "reason": "order not found", "order_id": order_id}
+    rlis = ret.get("return_line_items") or ret.get("returnLineItems") or []
+    reason = None
+    for rli in (rlis if isinstance(rlis, list) else []):
+        reason = (rli.get("return_reason") or rli.get("returnReason")
+                  or (rli.get("return_reason_note")) or reason)
+        if reason:
+            break
+    reason = reason or ret.get("note") or "Shopify return request"
+    ret_id = ret.get("id") or ret.get("admin_graphql_api_id")
+    res = create_claim({
+        "order_no": order_name, "type": "return", "return_reason": reason,
+        "source_message_ids": [str(ret_id)] if ret_id else None,
+    }, actor="skill")
+    return {"ok": True, **res}
+
+
+def set_return_terms(supplier: str, fields: dict) -> bool:
+    return sdb.supplier_return_terms_set(supplier, fields)
+
+
+def list_return_terms() -> list:
+    return sdb.supplier_return_terms_all()
+
+
 # --- Monday webhook ------------------------------------------------------------------------------
 def handle_monday_webhook(body: dict) -> dict:
     """Process a Monday 'column value changed' webhook for AfterSales / Customer Stage. Returns a
@@ -530,13 +676,18 @@ def handle_monday_webhook(body: dict) -> dict:
     summary = "Monday %s = %s" % (col, label or "(cleared)")
     sdb.claim_event_insert({"claim_id": claim["id"], "actor": "monday", "kind": "stage_change",
                             "summary": summary, "ref": str(user) if user else None})
-    mapped = _LABEL_TO_STAGE.get((label or "").strip()) if col == AFTERSALES_COL else None
+    if col == CUST_STAGE_COL:
+        mapped = _CUST_LABEL_TO_STAGE.get((label or "").strip())
+    elif col == AFTERSALES_COL:
+        mapped = _LABEL_TO_STAGE.get((label or "").strip())
+    else:
+        mapped = None
     patch = {}
     if mapped and mapped != claim.get("stage"):
         patch["stage"] = mapped
         if mapped == "closed":
             patch["closed_at"] = _now()
-    elif col == AFTERSALES_COL and label and not mapped:
+    elif col in (AFTERSALES_COL, CUST_STAGE_COL) and label and not mapped:
         patch["decision_needed"] = "Check stage"
     if patch:
         sdb.claim_update(claim["id"], patch)

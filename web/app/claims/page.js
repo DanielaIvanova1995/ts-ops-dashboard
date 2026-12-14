@@ -520,7 +520,7 @@ function ClaimDetail({ claim, jsonFetch, onClose, onChanged, onNotice }) {
       const body = {};
       for (const k of Object.keys(edit)) {
         let val = edit[k];
-        if (["refund_gbp", "extra_cost_gbp", "credit_expected_gbp"].includes(k)) val = val === "" ? null : Number(val);
+        if (["refund_gbp", "extra_cost_gbp", "credit_expected_gbp", "restocking_fee_gbp", "deductions_gbp"].includes(k)) val = val === "" ? null : Number(val);
         body[k] = val === "" ? null : val;
       }
       const res = await jsonFetch(`/api/claims/${claim.id}`, { method: "PATCH", body: JSON.stringify(body) });
@@ -594,6 +594,25 @@ function ClaimDetail({ claim, jsonFetch, onClose, onChanged, onNotice }) {
         <label style={fieldStyle}>{lbl("Extra cost £ (TSO)")}<input className="search" type="number" step="0.01" value={v("extra_cost_gbp")} onChange={(e) => set("extra_cost_gbp", e.target.value)} /></label>
         <label style={fieldStyle}>{lbl("Credit expected £")}<input className="search" type="number" step="0.01" value={v("credit_expected_gbp")} onChange={(e) => set("credit_expected_gbp", e.target.value)} /></label>
       </div>
+
+      {isReturn && (
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 10, marginTop: 10, paddingTop: 10, borderTop: "1px dashed rgba(127,127,127,0.25)" }}>
+          <label style={fieldStyle}>{lbl("Return reason")}<input className="search" value={v("return_reason")} onChange={(e) => set("return_reason", e.target.value)} /></label>
+          <label style={fieldStyle}>{lbl("Return to")}
+            <select className="filter" value={v("return_to")} onChange={(e) => set("return_to", e.target.value)}>
+              <option value="">—</option><option value="supplier">Supplier</option><option value="TSO">TSO (us)</option>
+            </select>
+          </label>
+          <label style={fieldStyle}>{lbl("Unopened")}
+            <select className="filter" value={v("unopened") === "" || v("unopened") == null ? "" : (v("unopened") ? "yes" : "no")} onChange={(e) => set("unopened", e.target.value === "" ? null : e.target.value === "yes")}>
+              <option value="">—</option><option value="yes">Yes</option><option value="no">No</option>
+            </select>
+          </label>
+          <label style={fieldStyle}>{lbl("Collection date")}<input className="search" type="date" value={String(v("collection_date") || "").slice(0, 10)} onChange={(e) => set("collection_date", e.target.value)} /></label>
+          <label style={fieldStyle}>{lbl("Restocking fee £")}<input className="search" type="number" step="0.01" value={v("restocking_fee_gbp")} onChange={(e) => set("restocking_fee_gbp", e.target.value)} /></label>
+          <label style={fieldStyle}>{lbl("Deductions £")}<input className="search" type="number" step="0.01" value={v("deductions_gbp")} onChange={(e) => set("deductions_gbp", e.target.value)} /></label>
+        </div>
+      )}
 
       {/* money summary */}
       <div style={{ display: "flex", gap: 14, flexWrap: "wrap", marginTop: 12, padding: "8px 12px", background: "rgba(127,127,127,0.05)", borderRadius: 9 }}>

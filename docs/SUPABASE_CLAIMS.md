@@ -139,6 +139,7 @@ create index if not exists credit_pending_note_idx   on claim_credit_pending(cre
 |---|---|
 | `TRADEHUB_INTAKE_KEY` | Bearer token the `aftersales-claim-intake` skill sends on `POST /api/claims`. If unset, the skill can use the shared `X-TradeHub-Key` instead. |
 | `MONDAY_SIGNING_SECRET` | Verifies `POST /api/monday/webhook`. If unset, the webhook is accepted without signature check (set it once the webhook is wired up). |
+| `SHOPIFY_WEBHOOK_SECRET` | Verifies `POST /api/shopify/returns-webhook` (Shopify return requests → return cases). If unset, the webhook is accepted without an HMAC check. |
 
 Monday API write token (board 1786542990) and the Shopify token already exist on the service.
 
@@ -147,4 +148,15 @@ Monday API write token (board 1786542990) and the Shopify token already exist on
 Create a Monday integration/webhook that POSTs **column value changed** for the **AfterSales**
 (`status_1__1`) and **Customer Stage** (`color_mktyyf7w`) columns to
 `https://<tradehub-api>/api/monday/webhook`. On the first call Monday sends a `challenge`; the
-endpoint echoes it back automatically.
+endpoint echoes it back automatically. AfterSales labels drive claim stages; Customer Stage labels
+drive return stages (Return Request / Return Accepted … / Returned to Supplier / Refund Required /
+Refunded).
+
+## Shopify returns webhook (Phase 5)
+
+Create a Shopify webhook for the **Return request** (and optionally **Return approve**) topics
+pointing at `https://<tradehub-api>/api/shopify/returns-webhook`. TradeHub resolves the order
+number from the payload and creates a `type=return` case (deduped against any open return on the
+order). Set `SHOPIFY_WEBHOOK_SECRET` to the webhook's signing secret to enforce the HMAC check.
+The `aftersales-claim-intake` skill creates email-based returns (Meg - Returns folder) by sending
+`POST /api/claims` with `type: "return"`.
