@@ -1631,6 +1631,22 @@ function OrderPanel({ sub_id, orderItemId, jsonFetch, onNotice }) {
   const isCN = (s) => (typeof s.total === "number" && s.total < 0) || /credit|^\s*c?n\b|scn/i.test(s.status || "") || /^(cn|scn|crn)/i.test(s.name || "");
   const net = sibs.reduce((a, x) => a + (typeof x.total === "number" ? x.total : 0), 0);
   const anyCredit = sibs.some(isCN);
+  // Stage (Payment Status) -> pill colour, so each invoice/credit's state reads at a glance.
+  const stageCls = (st) => {
+    const s = (st || "").toLowerCase();
+    if (!s) return "grey";
+    if (s.includes("discrepanc")) return "red";
+    if (s.includes("needs review") || s === "check") return "amber";
+    if (s.includes("approved")) return "green";   // Approved (To QB), CN Approved, Lightyear Approved
+    return "grey";                                 // Matched, Claude Manual, anything else
+  };
+  // Whole-order view: sum of ALL invoices/credits vs the Shopify order (£ to us), and the margin that
+  // leaves after the 2% Shopify fee — so a held invoice can be judged against the full order, not alone.
+  const sell = typeof o.sell_n === "number" ? o.sell_n : null;
+  const nInv = sibs.filter((s) => !isCN(s)).length;
+  const nCN = sibs.filter(isCN).length;
+  const woMargin = sell && sell > 0 ? (sell - sell * 0.02 - net) / sell * 100 : null;
+  const woCls = woMargin == null ? "grey" : woMargin >= 10 ? "green" : woMargin >= 0 ? "amber" : "red";
 
   // Alarm: each invoice total should fill exactly ONE INV slot. Compare the multiset of filled slot
   // values against the multiset of invoice totals — a value in more slots than invoices is a
@@ -1658,7 +1674,7 @@ function OrderPanel({ sub_id, orderItemId, jsonFetch, onNotice }) {
       <div className="op-card">
         <div className="op-head">
           <b>Order {o.name || o.order_no}</b>
-          {o.stage ? <span className="pill grey">{o.stage}</span> : null}
+          {o.stage ? <span className={`pill ${stageCls(o.stage)}`}>{o.stage}</span> : null}
         </div>
         <div className="sub op-sub">{o.customer || "—"} · {o.supplier || "—"}{o.payment_status ? ` · ${o.payment_status}` : ""}</div>
         <div className="op-stats">
@@ -1691,18 +1707,19 @@ function OrderPanel({ sub_id, orderItemId, jsonFetch, onNotice }) {
               <tr key={i} className={`${s.is_current ? "od " : ""}${isCN(s) ? "cn" : ""}`}>
                 <td className="ono">{s.name}{isCN(s) ? <span className="pill red" style={{ marginLeft: 6 }}>credit</span> : null}{s.is_current ? <span className="sub"> · this one</span> : null}</td>
                 <td className="num">{s.total != null ? money(s.total) : "—"}</td>
-                <td className="sub">{s.status || "—"}</td>
+                <td>{s.status ? <span className={`pill ${stageCls(s.status)}`}>{s.status}</span> : <span className="sub">—</span>}</td>
                 <td className="sub">{s.date || "—"}</td>
                 <td style={{ whiteSpace: "nowrap", textAlign: "right" }}>{s.sub_id ? <button className="btn ghost sm op-del" onClick={() => delInvoice(s)} disabled={deleting === s.sub_id} title="Delete this invoice on Monday & fix the INV slots">{deleting === s.sub_id ? "Deleting…" : "Delete"}</button> : null}</td>
               </tr>
             ))}
           </tbody>
         </table>
-        <div className="sub op-net">
-          Net of all invoices &amp; credits: <b>{money(net)}</b>
-          {o.cost_n != null ? <> · order cost <b>{money(o.cost_n)}</b></> : null}
-          {o.cost_n != null && Math.abs(net - o.cost_n) > 0.01 ? <span className="mamber"> · differs by {money(Math.abs(net - o.cost_n))}</span> : null}
-          {anyCredit ? <div style={{ marginTop: 2 }}>Looks like a credit / reinvoice — check the net above matches the corrected order cost before approving.</div> : null}
+        <div className="op-summary">
+          <div className="op-sum-row"><span>{nInv} invoice{nInv === 1 ? "" : "s"}{nCN ? ` + ${nCN} credit${nCN === 1 ? "" : "s"}` : ""} — total</span><b>{money(net)}</b></div>
+          {sell != null ? <div className="op-sum-row"><span>vs Shopify order (£ to us)</span><b>{money(sell)}</b></div> : null}
+          {o.cost_n != null ? <div className="op-sum-row"><span>vs agreed £ to supplier</span><b>{money(o.cost_n)}{Math.abs(net - o.cost_n) > 0.01 ? <span className="sub"> · differs {money(Math.abs(net - o.cost_n))}</span> : null}</b></div> : null}
+          {woMargin != null ? <div className="op-sum-row"><span>Whole-order margin <span className="sub">(all invoices vs Shopify, after 2% fee)</span></span><span className={`pill ${woCls}`}>{woMargin.toFixed(1)}%</span></div> : null}
+          {anyCredit ? <div className="sub" style={{ marginTop: 4 }}>Includes a credit / reinvoice — check the total matches the corrected order before approving.</div> : null}
         </div>
         {o.order_items ? <details className="op-items"><summary className="sub">Order items</summary><div className="sub" style={{ whiteSpace: "pre-wrap", marginTop: 6 }}>{o.order_items}</div></details> : null}
       </div>
