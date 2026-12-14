@@ -113,6 +113,24 @@ create table if not exists supplier_return_terms (
   notes                    text,
   updated_at               timestamptz default now()
 );
+
+-- 6. claim_credit_pending (credit notes awaiting a manual link — Phase 3) -
+create table if not exists claim_credit_pending (
+  id                  uuid primary key default gen_random_uuid(),
+  credit_note_no      text,
+  supplier            text,
+  order_no            text,                      -- base order number
+  amount_gbp          numeric,
+  invoice_match_id    text,
+  reason              text,                      -- several_claims | no_expected | gap | no_claim
+  candidate_claim_ids text[],                    -- claims it might belong to
+  status              text default 'open',       -- open | linked | dismissed
+  received_at         timestamptz default now(),
+  resolved_at         timestamptz,
+  resolved_claim_id   uuid
+);
+create index if not exists credit_pending_status_idx on claim_credit_pending(status);
+create index if not exists credit_pending_note_idx   on claim_credit_pending(credit_note_no);
 ```
 
 ## Render environment variables

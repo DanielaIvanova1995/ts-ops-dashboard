@@ -416,6 +416,13 @@ def link_credit(claim_id: str, credit_note_no: str, amount_gbp, supplier: str | 
     sdb.claim_event_insert({"claim_id": claim_id, "actor": "tradehub", "kind": "credit_linked",
                             "summary": "Credit %s linked (%s)" % (credit_note_no, matched_by),
                             "ref": credit_note_no})
+    # clear this credit note off the review queue if it was sitting there
+    try:
+        for p in sdb.credit_pending_open_for_note(credit_note_no):
+            sdb.credit_pending_update(p["id"], {"status": "linked", "resolved_claim_id": claim_id,
+                                                "resolved_at": _now()})
+    except Exception:  # noqa: BLE001
+        pass
     money = _recalc_money(claim)
     patch = dict(money)
     # close when credit covers what's expected and the outcome is done
@@ -431,6 +438,74 @@ def link_credit(claim_id: str, credit_note_no: str, amount_gbp, supplier: str | 
             _post_update(c2, note="Closed — credit received")
             sdb.claim_update(claim_id, {"synced": ok, "sync_error": err})
     return claim_full(claim_id)
+
+
+# --- Phase 3: credit note matching from the invoice pipeline -------------------------------------
+def _norm_sup(s: str) -> str:
+    return _re.sub(r"[^a-z0-9]", "", (s or "").lower())
+
+
+def match_credit_note(order_no: str, amount_gbp, credit_note_no: str, supplier: str | None = None,
+                      invoice_match_id: str | None = None) -> dict:
+    """Called by invoice matching when it processes a supplier credit note. Finds open claims on the
+    same base order (and supplier, when given):
+      * exactly one open claim with an expected amount within ±£1  -> auto-link, matched_by=auto;
+      * several claims / no expected amount / a gap over £1        -> queue for manual review;
+      * no open claim                                              -> not ours, stays in invoicing.
+    """
+    base = _base_order_no(order_no) or (order_no or "")
+    amount = float(amount_gbp or 0)
+    opens = sdb.claims_open_for_order(base)
+    if supplier and opens:
+        s = _norm_sup(supplier)
+        narrowed = [c for c in opens if _norm_sup(c.get("supplier")) == s]
+        if narrowed:
+            opens = narrowed
+
+    if not opens:
+        return {"matched": False, "queued": False, "reason": "no_claim", "order_no": base}
+
+    if len(opens) == 1:
+        claim = opens[0]
+        expected = float(claim.get("credit_expected_gbp") or 0)
+        if expected and abs(amount - expected) <= CREDIT_GAP:
+            link_credit(claim["id"], credit_note_no, amount, supplier=supplier or claim.get("supplier"),
+                        matched_by="auto", invoice_match_id=invoice_match_id)
+            return {"matched": True, "auto": True, "claim_id": claim["id"],
+                    "claim_ref": claim.get("claim_ref")}
+        reason = "no_expected" if not expected else "gap"
+    else:
+        reason = "several_claims"
+
+    pending = sdb.credit_pending_insert({
+        "credit_note_no": credit_note_no, "supplier": supplier, "order_no": base,
+        "amount_gbp": amount, "invoice_match_id": invoice_match_id, "reason": reason,
+        "candidate_claim_ids": [c["id"] for c in opens], "status": "open"})
+    return {"matched": False, "queued": True, "reason": reason,
+            "pending_id": (pending or {}).get("id"),
+            "candidates": [c.get("claim_ref") for c in opens]}
+
+
+def resolve_pending_credit(pending_id: str, claim_id: str) -> dict | None:
+    """Staff link a queued credit note to a claim by hand."""
+    p = sdb.credit_pending_get(pending_id)
+    if not p:
+        return None
+    full = link_credit(claim_id, p.get("credit_note_no"), p.get("amount_gbp"),
+                       supplier=p.get("supplier"), matched_by="manual",
+                       invoice_match_id=p.get("invoice_match_id"))
+    # link_credit already flips matching pending rows to 'linked'; ensure this one is too
+    if sdb.credit_pending_get(pending_id) and (sdb.credit_pending_get(pending_id) or {}).get("status") == "open":
+        sdb.credit_pending_update(pending_id, {"status": "linked", "resolved_claim_id": claim_id,
+                                               "resolved_at": _now()})
+    return full
+
+
+def dismiss_pending_credit(pending_id: str) -> bool:
+    if not sdb.credit_pending_get(pending_id):
+        return False
+    sdb.credit_pending_update(pending_id, {"status": "dismissed", "resolved_at": _now()})
+    return True
 
 
 # --- Monday webhook ------------------------------------------------------------------------------
@@ -605,7 +680,7 @@ def dashboard() -> dict:
                 "stage_totals": stage_tot, "total": len(open_rows)}
 
     # 4. Money owed back — awaiting_credit aging
-    money_owed, credit_review = [], []
+    money_owed = []
     for c in rows:
         if (c.get("stage") or "") != "awaiting_credit":
             continue
@@ -614,14 +689,22 @@ def dashboard() -> dict:
         owed = round(exp - rec, 2)
         since = _awaiting_credit_since(c)
         days = _cal_days_since(since)
-        item = _card(c, credit_expected_gbp=exp, credit_received_gbp=rec, owed_gbp=owed,
-                     days_waiting=days, overdue=(days is not None and days >= CREDIT_OVERDUE_DAYS),
-                     since=since)
-        money_owed.append(item)
-        if owed > CREDIT_GAP:   # 5. Credit review queue (proxy until invoice-matching feeds it)
-            credit_review.append(item)
+        money_owed.append(_card(c, credit_expected_gbp=exp, credit_received_gbp=rec, owed_gbp=owed,
+                                days_waiting=days, overdue=(days is not None and days >= CREDIT_OVERDUE_DAYS),
+                                since=since))
     money_owed.sort(key=lambda x: x.get("owed_gbp") or 0, reverse=True)
-    credit_review.sort(key=lambda x: x.get("days_waiting") or 0, reverse=True)
+
+    # 5. Credit review queue — credit notes the invoice pipeline couldn't auto-link
+    id2ref = {c["id"]: c.get("claim_ref") for c in rows if c.get("id")}
+    credit_review = []
+    for p in sdb.credit_pending_list(status="open"):
+        cands = [id2ref.get(cid, cid) for cid in (p.get("candidate_claim_ids") or [])]
+        credit_review.append({
+            "id": p.get("id"), "credit_note_no": p.get("credit_note_no"),
+            "supplier": p.get("supplier"), "order_no": p.get("order_no"),
+            "amount_gbp": float(p.get("amount_gbp") or 0), "reason": p.get("reason"),
+            "candidate_claim_ids": p.get("candidate_claim_ids") or [],
+            "candidates": cands, "received_at": p.get("received_at")})
 
     # 6. Not synced — last Monday write failed
     not_synced = [_card(c, sync_error=c.get("sync_error"), since=c.get("updated_at"))

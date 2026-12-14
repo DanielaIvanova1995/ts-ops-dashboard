@@ -996,6 +996,49 @@ def claim_credit_links_for(claim_id: str) -> list:
             .eq("claim_id", str(claim_id)).execute().data or [])
 
 
+# --- pending credit notes (awaiting a manual link) ----------------------------------------------
+def credit_pending_insert(row: dict) -> dict | None:
+    if not configured():
+        return None
+    r = _client().table("claim_credit_pending").insert(_json_safe(row)).execute()
+    data = r.data or []
+    return data[0] if data else None
+
+
+def credit_pending_list(status: str | None = "open", limit: int = 500) -> list:
+    if not configured():
+        return []
+    q = _client().table("claim_credit_pending").select("*")
+    if status:
+        q = q.eq("status", status)
+    return q.order("received_at", desc=False).limit(int(limit)).execute().data or []
+
+
+def credit_pending_get(pid: str) -> dict | None:
+    if not configured():
+        return None
+    r = _client().table("claim_credit_pending").select("*").eq("id", str(pid)).limit(1).execute()
+    data = r.data or []
+    return data[0] if data else None
+
+
+def credit_pending_open_for_note(credit_note_no: str) -> list:
+    """Open pending rows for a given credit note number (to resolve when it's linked by hand)."""
+    if not configured() or not (credit_note_no or "").strip():
+        return []
+    return (_client().table("claim_credit_pending").select("*")
+            .eq("credit_note_no", str(credit_note_no).strip()).eq("status", "open")
+            .execute().data or [])
+
+
+def credit_pending_update(pid: str, fields: dict) -> dict | None:
+    if not configured():
+        return None
+    r = _client().table("claim_credit_pending").update(_json_safe(fields)).eq("id", str(pid)).execute()
+    data = r.data or []
+    return data[0] if data else None
+
+
 def supplier_return_terms_get(supplier: str) -> dict | None:
     if not configured() or not (supplier or "").strip():
         return None

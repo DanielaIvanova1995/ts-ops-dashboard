@@ -3660,6 +3660,18 @@ class BackfillIn(BaseModel):
     type: str | None = None
 
 
+class CreditMatchIn(BaseModel):
+    order_no: str
+    amount_gbp: float
+    credit_note_no: str
+    supplier: str | None = None
+    invoice_match_id: str | None = None
+
+
+class LinkPendingIn(BaseModel):
+    claim_id: str
+
+
 @app.post("/api/claims", dependencies=[Depends(require_claims)])
 def claims_create(body: ClaimIn):
     """Create a claim (or fold into an open duplicate); runs enrichment + Monday sync."""
@@ -3727,6 +3739,44 @@ def claims_alerts_run(dry_run: bool = True):
     res["ok"] = True
     res["configured"] = True
     return res
+
+
+@app.post("/api/claims/credit-match", dependencies=[Depends(require_claims)])
+def claims_credit_match(body: CreditMatchIn):
+    """Invoice matching posts a supplier credit note here. Auto-links one open claim within ±£1,
+    otherwise queues it for manual review. Returns what happened."""
+    import supabase_db, claims_core
+    if not supabase_db.configured():
+        return {"ok": True, "configured": False, "matched": False}
+    res = claims_core.match_credit_note(body.order_no, body.amount_gbp, body.credit_note_no,
+                                        supplier=body.supplier, invoice_match_id=body.invoice_match_id)
+    res["ok"] = True
+    return res
+
+
+@app.get("/api/claims/credit-pending", dependencies=[Depends(require_key)])
+def claims_credit_pending():
+    import supabase_db
+    if not supabase_db.configured():
+        return {"ok": True, "pending": []}
+    return {"ok": True, "pending": supabase_db.credit_pending_list(status="open")}
+
+
+@app.post("/api/claims/credit-pending/{pid}/link", dependencies=[Depends(require_key)])
+def claims_credit_pending_link(pid: str, body: LinkPendingIn):
+    import claims_core
+    full = claims_core.resolve_pending_credit(pid, body.claim_id)
+    if not full:
+        raise HTTPException(status_code=404, detail="Pending credit or claim not found")
+    return {"ok": True, "claim": full}
+
+
+@app.post("/api/claims/credit-pending/{pid}/dismiss", dependencies=[Depends(require_key)])
+def claims_credit_pending_dismiss(pid: str):
+    import claims_core
+    if not claims_core.dismiss_pending_credit(pid):
+        raise HTTPException(status_code=404, detail="Pending credit not found")
+    return {"ok": True}
 
 
 @app.get("/api/claims/{claim_id}", dependencies=[Depends(require_key)])

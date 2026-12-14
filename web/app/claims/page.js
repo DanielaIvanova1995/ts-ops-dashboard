@@ -153,7 +153,7 @@ export default function Claims() {
 
       {notice && <div className={`route-msg ${notice.kind === "ok" ? "" : "warn"}`} style={{ marginBottom: 10 }} onClick={() => setNotice(null)}>{notice.text}</div>}
 
-      {view === "dashboard" && <ClaimsDashboard dash={dash} status={dashStatus} onOpen={openClaim} />}
+      {view === "dashboard" && <ClaimsDashboard dash={dash} status={dashStatus} onOpen={openClaim} jsonFetch={jsonFetch} onReload={loadDash} onNotice={setNotice} />}
 
       {view === "list" && (<>
       <div className="card" style={{ padding: "10px 14px", marginBottom: 12 }}>
@@ -253,7 +253,56 @@ function Section({ title, hint, count, children }) {
   );
 }
 
-function ClaimsDashboard({ dash, status, onOpen }) {
+function CreditReviewQueue({ rows, onOpen, jsonFetch, onReload, onNotice }) {
+  const [busy, setBusy] = useState(null);
+  async function act(pid, path, body) {
+    setBusy(pid);
+    try {
+      const res = await jsonFetch(`/api/claims/credit-pending/${pid}/${path}`, { method: "POST", body: JSON.stringify(body || {}) });
+      const d = await res.json().catch(() => ({}));
+      if (res.ok && d.ok) { onNotice?.({ kind: "ok", text: path === "link" ? "Credit linked." : "Credit dismissed." }); onReload?.(); }
+      else onNotice?.({ kind: "warn", text: d.detail || `Couldn't ${path} (API ${res.status}).` });
+    } catch (e) { if (String(e.message) !== "unauthorised") onNotice?.({ kind: "warn", text: String(e.message || e) }); }
+    finally { setBusy(null); }
+  }
+  if (!rows || rows.length === 0) return <div className="sub" style={{ padding: "6px 2px" }}>No credit notes waiting to be linked.</div>;
+  const reasonText = { several_claims: "several open claims", no_expected: "no expected amount set", gap: "gap vs expected" };
+  return (
+    <div style={{ overflowX: "auto" }}>
+      <table className="mini">
+        <thead><tr><th>Credit note</th><th>Supplier</th><th>Order</th><th className="num">Amount</th><th>Why</th><th>Candidates</th><th></th></tr></thead>
+        <tbody>
+          {rows.map((p) => (
+            <tr key={p.id}>
+              <td><b>{p.credit_note_no || "—"}</b></td>
+              <td className="sub">{p.supplier || "—"}</td>
+              <td className="sub">{p.order_no || "—"}</td>
+              <td className="num">{money(p.amount_gbp)}</td>
+              <td className="sub">{reasonText[p.reason] || p.reason || "—"}</td>
+              <td className="sub">
+                {(p.candidates || []).map((ref, i) => (
+                  <span key={i}>
+                    <a style={{ cursor: "pointer", textDecoration: "underline" }} onClick={() => onOpen(p.candidate_claim_ids[i])}>{ref}</a>
+                    {i < p.candidates.length - 1 ? ", " : ""}
+                  </span>
+                ))}
+                {(p.candidates || []).length === 0 ? "—" : ""}
+              </td>
+              <td style={{ whiteSpace: "nowrap" }}>
+                {(p.candidate_claim_ids || []).length === 1 && (
+                  <button className="btn" disabled={busy === p.id} onClick={() => act(p.id, "link", { claim_id: p.candidate_claim_ids[0] })}>Link</button>
+                )}
+                <button className="btn ghost" disabled={busy === p.id} onClick={() => act(p.id, "dismiss")}>Dismiss</button>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function ClaimsDashboard({ dash, status, onOpen, jsonFetch, onReload, onNotice }) {
   if (status === "loading" && !dash) return <div className="card"><div className="state">Loading dashboard…</div></div>;
   if (status === "error") return <div className="card"><div className="state err">Couldn’t load the dashboard. If the claims tables aren’t set up yet, it stays empty.</div></div>;
   if (!dash) return null;
@@ -355,13 +404,8 @@ function ClaimsDashboard({ dash, status, onOpen }) {
         ]} />
       </Section>
 
-      <Section title="Credit review queue" count={(dash.credit_review || []).length} hint="a gap over £1 — link a credit note by hand">
-        <ClaimRows rows={dash.credit_review} onOpen={onOpen} empty="No credits to review." cols={[
-          { key: "claim_ref", label: "Ref", render: refCell },
-          { key: "supplier", label: "Supplier" },
-          { key: "owed_gbp", label: "Gap", num: true, render: (r) => <b className="th-red">{money(r.owed_gbp)}</b> },
-          { key: "days_waiting", label: "Days", num: true, render: (r) => r.days_waiting ?? "—" },
-        ]} />
+      <Section title="Credit review queue" count={(dash.credit_review || []).length} hint="credit notes the invoice pipeline couldn't auto-link">
+        <CreditReviewQueue rows={dash.credit_review} onOpen={onOpen} jsonFetch={jsonFetch} onReload={onReload} onNotice={onNotice} />
       </Section>
 
       {(dash.not_synced || []).length > 0 && (
