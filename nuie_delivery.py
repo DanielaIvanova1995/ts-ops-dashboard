@@ -22,7 +22,7 @@ from pathlib import Path
 
 # Base rates ex VAT, BEFORE the +10% Nuie add. (zone1, zone2).
 _RATES = {
-    "parcel":    (15.00, 15.00),
+    "parcel":    (11.00, 11.00),
     "oversized": (28.00, 40.00),
     "pallet":    (54.50, 100.00),
     # 'double' (Double Pallet) £100/£175 exists on the card but is never auto-applied (no stacking).
@@ -111,5 +111,34 @@ def expected(lines, ship) -> float | None:
             continue
         r = rate(cat, zone)
         if r is not None and (best is None or r > best):
+            best = r
+    return best
+
+
+def valid_rates(ship) -> set:
+    """Every rate-card value Nuie could legitimately bill for this zone — base AND +10% — across all
+    load types. Used to accept a carriage when the ordered SKUs aren't in the datapack (so expected()
+    came back None) but the charge is clearly a standard Nuie rate."""
+    zone = zone_for_postcode((ship or {}).get("postcode"), (ship or {}).get("country"))
+    out = set()
+    for pair in _RATES.values():
+        base = pair[1] if zone == 2 else pair[0]
+        out.add(round(base, 2))
+        out.add(round(base * UPLIFT, 2))
+    return out
+
+
+def match_charge(amt, ship, tol: float = 0.5):
+    """Return the rate-card value a charged carriage matches for the order's zone (base or +10%), or
+    None. Lets the invoice checker accept a legitimate Nuie carriage even when the SKUs aren't in the
+    datapack, instead of flagging 'no agreed rate on file'. Only exact card values match — an unusual
+    amount (e.g. a special/combined delivery) still returns None and is left to flag."""
+    try:
+        amt = float(amt)
+    except (TypeError, ValueError):
+        return None
+    best = None
+    for r in valid_rates(ship):
+        if abs(amt - r) <= tol and (best is None or abs(amt - r) < abs(amt - best)):
             best = r
     return best

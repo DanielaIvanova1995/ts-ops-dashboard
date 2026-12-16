@@ -940,6 +940,18 @@ def check_invoice(parsed, supplier_name, order, pidx, tidx, cidx, carron_ship=No
             zinfo = (" (TO POST — free to our Derby office)" if to_post
                      else f" ({carron_zone_label(carron_ship)})" if is_carron(supplier) else "")
             amt = unit if isinstance(unit, (int, float)) else ln.get("line_total")
+            # Nuie: the datapack covers only ~3,900 SKUs, so expected() is None whenever an order's
+            # SKUs aren't in it — but Nuie always bill one of a few rate-card values per zone. If the
+            # charge matches a card value, accept it (treat it as the agreed rate) instead of flagging
+            # "no agreed rate on file". An unusual amount still returns None and flags.
+            if known is None and norm_code(supplier).startswith("nuie") and isinstance(amt, (int, float)) and amt:
+                try:
+                    import nuie_delivery as _nd
+                    _m = _nd.match_charge(amt, carron_ship, max(tol, 0.5))
+                    if _m is not None:
+                        known = _m
+                except Exception:  # noqa: BLE001
+                    pass
             dissues = []
             if isinstance(amt, (int, float)):
                 if known is not None:
@@ -1080,6 +1092,16 @@ def check_invoice(parsed, supplier_name, order, pidx, tidx, cidx, carron_ship=No
     carriage = parsed.get("carriage")
     if isinstance(carriage, (int, float)) and carriage > tol and not saw_delivery:
         known = 0.0 if to_post else expected_delivery(supplier, delivery_goods, carron_ship, order)
+        # Nuie: accept a carriage that matches a rate-card value even when the SKUs aren't in the
+        # datapack (see the delivery-line block above for the rationale).
+        if known is None and norm_code(supplier).startswith("nuie"):
+            try:
+                import nuie_delivery as _nd
+                _m = _nd.match_charge(carriage, carron_ship, max(tol, 0.5))
+                if _m is not None:
+                    known = _m
+            except Exception:  # noqa: BLE001
+                pass
         cissues = []
         if known is not None:
             if carriage > known + tol:

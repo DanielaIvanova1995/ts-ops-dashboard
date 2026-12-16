@@ -2262,7 +2262,7 @@ def _ctie_expected(goods_value, ship):   # delegates to the single source (deliv
 # consignment = the BIGGEST item's rate. Rates below ALREADY include Nuie's +10%. The SKU→
 # category map is bundled as nuie_ship.json (7,148 SKUs; 'Multi Carton' = Pallet). ---
 NUIE_RATES = {                       # category: (Zone 1 mainland, Zone 2 offshore) — inc. +10%
-    "parcel": (16.50, 16.50),
+    "parcel": (12.10, 12.10),       # £11 base + 10%
     "os_parcel": (30.80, 44.00),
     "aframe": (59.95, 110.00),
     "pallet": (59.95, 110.00),       # includes 'Multi Carton'
