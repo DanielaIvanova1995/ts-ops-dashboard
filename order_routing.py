@@ -392,16 +392,9 @@ def route_line(line, area_pc=None, sku_supplier=None):
     lbl = CANON.get(_norm(vendor))
     if lbl in EXCLUDED_SUPPLIERS:        # not buying from them — don't route here, fall through
         lbl = None
-    # Storm is too expensive right now, so Storm products go to MOLAN for a quote instead (Molan
-    # quote them well). EXCEPT Triton decking/cladding, which only Storm do — those quote from
-    # Storm. Temporary redirect — remove this block to route all Storm to Storm again.
-    if lbl == "Storm":
-        if "triton" in blob:
-            return out("Storm", "Storm", f"Triton ({vendor}) — Storm-only, quote from Storm",
-                       "med", quote=True, branch_email="sales@stormbuildingproducts.com")
-        return out("Molan", "Molan", f"Storm (vendor “{vendor}”) → Molan for a quote — Storm too "
-                   "expensive; Molan quote nicely", "med", quote=True,
-                   branch_email="quotes@molan-uk.com")
+    # Storm now routes to Storm (Daniela 2026-12-16): Storm is priced from its own list, so Storm
+    # products order from Storm and the PO is sent to Storm — same as any other resolved vendor.
+    # (The earlier "Storm too expensive → Molan for a quote" redirect has been removed.)
     if lbl:
         return out(lbl, lbl, f"Shopify vendor “{vendor}” → {lbl}", "high",
                    portal=(lbl in PORTAL), quote=(lbl in QUOTE_FIRST),
