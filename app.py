@@ -2145,6 +2145,7 @@ SUPPLIER_EMAILS = {
     "toolbank": "abasterfield@toolbank.com",            # Alison Basterfield
     "chasehardware": "jean.jones@chase-hardware.co.uk",  # Jean Jones (invoice discrepancy queries)
     "deanta": "salesledger@deanta.co.uk",               # all Deanta discrepancies (Daniela 2026-10-05)
+    "edmundson": "steve.hallsworth@eel.co.uk",          # Steve Hallsworth — Edmundson accounts (Daniela 2026-12-20)
 }
 
 # Per-supplier overrides. no_pricelist = don't price-check vs the pricelist (we
@@ -2227,7 +2228,7 @@ def _recode_sku(supplier, sku_raw, desc=""):
 # Suppliers whose TRUE cost is the Shopify cost-per-item (not the feed) — the invoice checker prices
 # their lines against that. CTie prices per "Box of N" and Vista's box costs live on Shopify too
 # (Daniela 2026-09-06). Order-processing keeps its own matching set for PO pricing.
-SHOPIFY_COST_SUPPLIERS = {"ctie", "vista", "chasehardware"}   # Storm removed 2026-11-26: priced from its own pricelist now (price_overrides.json "Storm")
+SHOPIFY_COST_SUPPLIERS = {"ctie", "vista", "chasehardware", "edmundson"}   # Storm removed 2026-11-26: priced from its own pricelist now (price_overrides.json "Storm"). Edmundson added 2026-12-20 (Searchlight/SigEnergy — cost from Shopify).
 _SHOP_COST_CACHE: dict = {}
 
 

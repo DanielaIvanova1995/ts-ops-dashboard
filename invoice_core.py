@@ -42,6 +42,11 @@ DELIVERY_CHARGES = {
 DECOR8_DISCOUNT = 0.12
 DECOR8_MIN_DISCOUNT = 0.10
 SUPPLIER_SURCHARGE = {"eurocell": 0.05}
+# Suppliers whose true cost is the Shopify cost-per-item (no separate supplier pricelist), priced
+# per line by check_invoice when the caller passes a shopify_cost_fn. Edmundson (Searchlight /
+# SigEnergy brands) is costed from Shopify (Daniela 2026-12-20). Vista/Ctie/Chase are handled via
+# the agreed-PO-total match in the callers instead, so they're intentionally NOT in this set.
+SHOPIFY_COST_SUPPLIERS = {"edmundson"}
 # "Agreed PO total" fast-path: when the order's £-to-supplier (our PO total, ex-VAT incl. carriage) is
 # filled in and a SINGLE invoice's ex-VAT total matches it within a few pence, the price is confirmed by
 # the agreed figure, so approve regardless of margin (Daniela 2026-11-12). Part-invoices (total < agreed)
@@ -96,6 +101,7 @@ SUPPLIER_EMAILS = {
     "gap": "carrie.morris@gap.uk.com",
     "toolbank": "abasterfield@toolbank.com",            # Alison Basterfield
     "deanta": "salesledger@deanta.co.uk",               # all Deanta discrepancies (Daniela 2026-10-05)
+    "edmundson": "steve.hallsworth@eel.co.uk",          # Steve Hallsworth — Edmundson accounts (Daniela 2026-12-20)
 }
 SUPPLIER_CHARGES = {
     # Carron bill a WAXED fireplace as the surround PLUS a separate Fiddes Supreme Wax line (a flat
@@ -843,7 +849,7 @@ def _merge_lpd_packs(parsed_lines, supplier, pidx):
 
 # ---- the 3-way check ------------------------------------------------------------------
 def check_invoice(parsed, supplier_name, order, pidx, tidx, cidx, carron_ship=None, tol=0.01,
-                  agreed_cost=None, single_invoice=False, to_post=False):
+                  agreed_cost=None, single_invoice=False, to_post=False, shopify_cost_fn=None):
     """3-way match: each invoice line vs the supplier's pricelist cost and vs the order's
     SKUs/quantities. `order`, `tidx`, `cidx`, `carron_ship` are supplied by the caller
     (the app or the headless runner). Returns the same result dict app._check_invoice does.
@@ -1364,6 +1370,32 @@ def check_invoice(parsed, supplier_name, order, pidx, tidx, cidx, carron_ship=No
                 else:
                     rec["issues"].append(("name", f"priced on our SKU {osku} — £{c:,.2f} "
                                                   "(invoice code differs)"))
+
+    # Shopify-cost suppliers (Edmundson): their true cost is the Shopify cost-per-item, so treat it AS
+    # the pricelist — price every matched line against it instead of flagging 'no pricelist cost'. Only
+    # runs when the caller passes a shopify_cost_fn (web app + scheduler); contexts without Shopify
+    # access simply fall back to the agreed-total / margin safeguard. Mirrors the Streamlit post-pass.
+    if shopify_cost_fn and norm_code(supplier) in SHOPIFY_COST_SUPPLIERS:
+        for rec in lines:
+            unit = rec.get("unit")
+            if not isinstance(unit, (int, float)):
+                continue
+            okey = rec.get("_okey")
+            sku = (order[okey].get("sku") if okey else None) or rec.get("sku")
+            try:
+                sc = shopify_cost_fn(sku)
+            except Exception:  # noqa: BLE001
+                sc = None
+            if isinstance(sc, (int, float)) and sc > 0:
+                rec["cost"] = sc
+                rec["issues"] = [i for i in rec["issues"] if i[0] not in ("price", "noprice")]
+                sur = SUPPLIER_SURCHARGE.get(supplier, 0.0)
+                allowed = sc * (1 + sur)
+                if unit > allowed + tol:
+                    rec["issues"].append(("price", f"£{unit:,.2f} vs Shopify cost £{sc:,.2f} "
+                                                   f"(+£{unit - sc:,.2f})"))
+                else:
+                    rec["issues"].append(("name", f"£{unit:,.2f} — priced vs Shopify cost £{sc:,.2f}"))
 
     missing = [order[s]["sku"] for s in order if s not in hit]
     n_issues = sum(1 for l in lines for t, _ in l["issues"] if t != "name")

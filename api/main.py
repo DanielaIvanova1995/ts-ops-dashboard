@@ -4668,6 +4668,25 @@ def _inv_indexes():
     return _inv_idx(stamp)
 
 
+# Shopify cost-per-item for SHOPIFY_COST_SUPPLIERS (Edmundson) — memoised so a bulk check doesn't
+# re-hit Shopify for the same SKU. Passed into invoice_core.check_invoice as shopify_cost_fn.
+_SHOP_COST_CACHE: dict = {}
+
+
+def _shopify_cost(sku):
+    k = (sku or "").strip().lower()
+    if not k:
+        return None
+    if k in _SHOP_COST_CACHE:
+        return _SHOP_COST_CACHE[k]
+    try:
+        v = ds.shopify_variant_cost(sku)
+    except Exception:  # noqa: BLE001
+        v = None
+    _SHOP_COST_CACHE[k] = v
+    return v
+
+
 @app.get("/invoices", dependencies=[Depends(require_key)])
 def invoices():
     """Invoices sitting in 'Needs Review' on the Monday invoices board (reuses
@@ -4792,7 +4811,10 @@ def invoices_chase_discrepancies(body: ChaseDiscIn):
         groups.setdefault((i.get("supplier") or "").strip(), []).append(i)
     results = []
     for sup, items in groups.items():
-        email = (emails.get(core.norm_code(sup)) or "") if sup else ""
+        # Prefer the Suppliers-board accounts email; fall back to the in-code map (e.g. Edmundson →
+        # Steve Hallsworth) so a supplier missing from the board still routes to the right address.
+        email = ((emails.get(core.norm_code(sup)) or core.SUPPLIER_EMAILS.get(core.norm_code(sup)) or "")
+                 if sup else "")
         n = len(items)
         _one = n == 1
         opener = ("Hope you're well. We've been reviewing invoice "
@@ -4960,7 +4982,7 @@ def invoice_check(sub_id: str, lo: float | None = None, hi: float | None = None)
     res = core.check_invoice(parsed, sup, order, pidx, tidx, cidx, ship,
                              agreed_cost=inv.get("agreed_cost"),
                              single_invoice=(inv.get("n_invoices") == 1),
-                             to_post=_to_post)
+                             to_post=_to_post, shopify_cost_fn=_shopify_cost)
     is_cn = isinstance(parsed.get("total"), (int, float)) and parsed["total"] < 0
     matched = res["n_issues"] == 0 or res.get("agreed_total_match")
     _lo = lo if lo is not None else core.MARGIN_PUSH_MIN
@@ -5127,7 +5149,7 @@ _RULEBOOK_NAMES = {
     "squaredeal": "Squaredeal", "chasehardware": "Chase Hardware", "nationalplastics": "National Plastics",
 }
 # Suppliers whose line COST comes from the Shopify product, not the supplier pricelist.
-_RULEBOOK_SHOPIFY_COST = {"vista", "ctie", "chasehardware", "storm"}
+_RULEBOOK_SHOPIFY_COST = {"vista", "ctie", "chasehardware", "storm", "edmundson"}
 
 
 @app.get("/invoices/rulebook", dependencies=[Depends(require_key_or_statements)])

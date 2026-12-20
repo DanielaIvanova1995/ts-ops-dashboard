@@ -33,6 +33,24 @@ if os.path.exists(_ENV):
             os.environ.setdefault(_k.strip(), _v.strip().strip('"').strip("'"))
 
 import data_sources as ds          # noqa: E402  (after .env load)
+
+# Shopify cost-per-item for SHOPIFY_COST_SUPPLIERS (Edmundson), memoised across the run so the
+# scheduled checker prices those lines off Shopify cost identically to the web app.
+_SHOP_COST_CACHE: dict = {}
+
+
+def _shopify_cost(sku):
+    k = (sku or "").strip().lower()
+    if not k:
+        return None
+    if k in _SHOP_COST_CACHE:
+        return _SHOP_COST_CACHE[k]
+    try:
+        v = ds.shopify_variant_cost(sku)
+    except Exception:  # noqa: BLE001
+        v = None
+    _SHOP_COST_CACHE[k] = v
+    return v
 import invoice_core as core        # noqa: E402
 
 NEEDS_REVIEW_LABEL = 3             # status7__1 "Needs Review"
@@ -280,7 +298,7 @@ def main(check_only=False, dry_run=None, max_total=None):
         res = core.check_invoice(parsed, sup, order, pidx, tidx, cidx, ship,
                                  agreed_cost=inv.get("agreed_cost"),
                                  single_invoice=(inv.get("n_invoices") == 1),
-                                 to_post=_to_post)
+                                 to_post=_to_post, shopify_cost_fn=_shopify_cost)
         is_cn = isinstance(parsed.get("total"), (int, float)) and parsed["total"] < 0
         matched = res["n_issues"] == 0 or res.get("agreed_total_match")
         if res.get("agreed_total_match"):
