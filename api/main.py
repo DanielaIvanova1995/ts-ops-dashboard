@@ -5872,6 +5872,29 @@ def invoice_unflag(sub_id: str):
     return {"ok": True}
 
 
+class SkipIn(BaseModel):
+    reason: str | None = None
+
+
+@app.post("/invoices/{sub_id}/skip", dependencies=[Depends(require_key_or_statements)])
+def invoice_skip(sub_id: str, body: SkipIn):
+    """Take an invoice out of the checker: set Payment Status to 'No Check Needed' so it drops out of
+    Needs Review / Matched / Discrepancy (those queues only fetch labels 3/9/4). It stays on Monday
+    with that status (nothing deleted, no QB bill) and can be put back with 'Move back to review'
+    (unflag). Any reason is saved on the subitem note. Works for any supplier's invoice."""
+    try:
+        ds.set_invoice_status(sub_id, "No Check Needed", create_missing=True)
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(status_code=502, detail=f"Couldn't update status on Monday: {e}")
+    reason = (body.reason or "").strip()
+    if reason:
+        try:
+            ds.set_subitem_text(sub_id, "text_mm3gh2za", reason[:1500])
+        except Exception:  # noqa: BLE001
+            pass
+    return {"ok": True}
+
+
 class FixMarginsIn(BaseModel):
     sub_ids: list[str] = []
     order_item_ids: list[str] = []   # fix by parent order id directly (recon side — any invoice status)

@@ -944,6 +944,31 @@ export default function Invoices() {
     }
   }
 
+  // Take an invoice out of the checker entirely — any supplier. Sets Payment Status to
+  // "No Check Needed" on Monday so it leaves Needs Review (nothing deleted, no QB bill); reversible
+  // via "Move back to review".
+  async function doSkip(iv) {
+    const sub_id = iv.sub_id;
+    if (!await uiConfirm(`Remove invoice ${iv.invoice_no} from the checker? It's set to “No Check Needed” on Monday — nothing is deleted and no QuickBooks bill is made — and it leaves the queue. You can put it back later with “Move back to review”.`)) return;
+    setApproving((a) => ({ ...a, [sub_id]: "working" }));
+    setApproveMsg((m) => ({ ...m, [sub_id]: null }));
+    try {
+      const res = await jsonFetch(`/invoices/${sub_id}/skip`, { method: "POST", body: JSON.stringify({}) });
+      const d = await res.json().catch(() => ({}));
+      if (res.ok && d.ok) {
+        setApproving((a) => ({ ...a, [sub_id]: "skipped" }));
+        setApproveMsg((m) => ({ ...m, [sub_id]: { kind: "ok", text: "Set to “No Check Needed” — removed from the checker." } }));
+        setTimeout(() => setList((l) => l.filter((x) => x.sub_id !== sub_id)), 1200);
+      } else {
+        setApproving((a) => ({ ...a, [sub_id]: "err" }));
+        setApproveMsg((m) => ({ ...m, [sub_id]: { kind: "warn", text: d.detail || "Couldn’t update on Monday." } }));
+      }
+    } catch (e) {
+      setApproving((a) => ({ ...a, [sub_id]: "err" }));
+      if (String(e.message) !== "unauthorised") setApproveMsg((m) => ({ ...m, [sub_id]: { kind: "warn", text: String(e.message || e) } }));
+    }
+  }
+
   async function doFindPdf(iv) {
     const sub_id = iv.sub_id;
     setFindingPdf((f) => ({ ...f, [sub_id]: true }));
@@ -1450,6 +1475,7 @@ export default function Invoices() {
                   {iv.order_url && <a className="btn ghost" href={iv.order_url} target="_blank" rel="noreferrer" title="Open this order in Shopify">Shopify ↗</a>}
                   {!iv.has_pdf && <button className="btn" onClick={() => doFindPdf(iv)} disabled={findingPdf[iv.sub_id]}>{findingPdf[iv.sub_id] ? "Searching…" : "Find PDF in Outlook"}</button>}
                   <button className="btn" onClick={() => checkThenMaybeApprove(iv)} disabled={busy || approving[iv.sub_id] === "working"} title={!iv.has_pdf ? "No PDF — for no-pricelist suppliers this checks on the order margin alone" : "Check — a clean, in-band match is approved to QuickBooks straight away"}>{busy ? "Checking…" : approving[iv.sub_id] === "working" ? "Approving…" : r ? "Re-check" : "Check"}</button>
+                  <button className="btn ghost" onClick={() => doSkip(iv)} disabled={approving[iv.sub_id] === "working"} title="Remove this invoice from the checker — sets 'No Check Needed' on Monday (nothing deleted, no QB bill; reversible via Move back to review)">No check needed</button>
                   {!r && approving[iv.sub_id] === "done" && <span className="pill green">pushed ✓</span>}
                   {!r && approving[iv.sub_id] !== "done" && <button className="btn primary" onClick={() => doApprove(iv)} disabled={approving[iv.sub_id] === "working"} title="Create the QB bill now without running the check">{approving[iv.sub_id] === "working" ? "…" : "Push to QB"}</button>}
                   {r && r.ok && approving[iv.sub_id] === "done" && <span className="pill green">approved ✓</span>}
