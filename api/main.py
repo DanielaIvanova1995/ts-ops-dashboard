@@ -2307,6 +2307,37 @@ def recon_upcoming(due_window: int = 14):
                            "date": b.get("date"), "due": due, "balance": round(bal, 2),
                            "overdue": overdue, "days_to_due": d2, "bucket": bucket})
 
+    # STATEMENT-FIRST (Daniela 2026-12-20): a reconciled supplier statement is the most up-to-date
+    # record of what's owed up to its date, so trust it over the raw QB bills for that period. For any
+    # supplier with a reconciled statement carrying a positive stated balance, drop the QB bills dated
+    # on/before the statement date (superseded by the statement) and replace them with a single line
+    # for the statement's outstanding balance; keep only QB bills dated AFTER the statement date (newer
+    # invoices the statement can't include). Fixes stale QB bills settled on a statement but never
+    # marked paid in QB (e.g. GAP's September bills showing ~£5-6k that's already cleared). The
+    # synthetic statement line is display/plan-only — it carries no QB bill id, so the pay plan below
+    # skips it (you settle it against the posted bills, which may need tidying in QB).
+    for vid, g in groups.items():
+        info = recon_by_vid.get(str(vid)) or recon_by_name.get(core.norm_code(g["vendor_name"])) or {}
+        sdate = (info.get("statement_date") or "")[:10]
+        stot = info.get("statement_total")
+        if not sdate or not isinstance(stot, (int, float)) or stot <= 0:
+            continue
+        older = [b for b in g["bills"] if (b.get("date") or "")[:10] <= sdate]
+        newer = [b for b in g["bills"] if (b.get("date") or "")[:10] > sdate]
+        if not older:
+            continue                       # nothing pre-statement to supersede — leave the bills as-is
+        st_overdue = _month_overdue(sdate)   # the statement date is in the past (pay-by end of next month)
+        stmt_line = {"id": f"stmt:{vid}", "doc_no": f"Statement to {sdate}",
+                     "date": sdate, "due": None, "balance": round(float(stot), 2),
+                     "overdue": st_overdue, "days_to_due": None,
+                     "bucket": "overdue" if st_overdue else "later", "is_statement": True,
+                     "superseded_bills": len(older),
+                     "superseded_value": round(sum(x["balance"] for x in older), 2)}
+        g["bills"] = [stmt_line] + newer
+        g["statement_based"] = True
+        g["superseded_bills"] = len(older)
+        g["superseded_value"] = stmt_line["superseded_value"]
+
     suppliers = []
     tot_overdue = tot_due7 = tot_duewin = tot_open = 0.0
     n_bills = 0
@@ -2340,6 +2371,8 @@ def recon_upcoming(due_window: int = 14):
         target = max(routine, need_under_limit)
         plan_ids, plan_total = [], 0.0
         for x in gb:
+            if x.get("is_statement"):
+                continue                     # not a payable QB bill — settle against the posted bills
             if x["overdue"] or x["bucket"] == "due7" or plan_total < target:
                 plan_ids.append(x["id"])
                 plan_total += x["balance"]
@@ -2352,6 +2385,9 @@ def recon_upcoming(due_window: int = 14):
             "over_limit": over_limit, "near_limit": near_limit,
             "reconciled_at": rec.get("reconciled_at"), "statement_date": rec.get("statement_date"),
             "statement_total": rec.get("statement_total"), "credit_notes": rec.get("credit_notes"),
+            "statement_based": bool(g.get("statement_based")),
+            "superseded_bills": g.get("superseded_bills", 0),
+            "superseded_value": g.get("superseded_value", 0.0),
             "already_paid_hidden": g.get("hidden_paid", 0),
             "last_payment_date": last_pay.get(str(vid)) or None,
             "overdue_total": overdue_total, "due7_total": due7_total, "due_window_total": duewin_total,
@@ -2461,6 +2497,7 @@ def recon_upcoming(due_window: int = 14):
             "to_approve_total": round(to_approve_total, 2), "n_to_approve": len(to_approve),
             "manual_open_total": manual_open_total, "n_hidden": len(hidden_rows),
             "n_paid_hidden": sum(g.get("hidden_paid", 0) for g in groups.values()),
+            "n_statement_based": sum(1 for s in suppliers if s.get("statement_based")),
         },
         "suppliers": suppliers,
         "hidden": hidden_rows,

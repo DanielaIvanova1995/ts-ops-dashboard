@@ -1186,7 +1186,7 @@ function UpcomingPayments({ jsonFetch, saved, openSaved, onNotice, needPin, vend
                     <span style={{ fontSize: 16, fontWeight: 700 }} className={s.over_limit ? "th-red" : ""}>{money(s.outstanding)}</span>
                     <button className="linkish" style={{ fontSize: 15, lineHeight: 1, color: "#999", padding: "0 2px" }} title="Hide this supplier from the planner" onClick={() => hide(s.vendor_id, true)}>✕</button>
                   </div>
-                  <div className="sub" style={{ fontSize: 11, marginTop: -4 }}>owed · {s.n_bills} bill{s.n_bills === 1 ? "" : "s"}{s.cadence === "monthly" ? " · monthly" : ""}</div>
+                  <div className="sub" style={{ fontSize: 11, marginTop: -4 }}>owed · {s.n_bills} bill{s.n_bills === 1 ? "" : "s"}{s.cadence === "monthly" ? " · monthly" : ""}{s.statement_based ? <span title={`Balance taken from the latest reconciled statement (to ${fmtD(s.statement_date)}); ${s.superseded_bills} older QB bill${s.superseded_bills === 1 ? "" : "s"} (${money(s.superseded_value)}) superseded by it`}> · 📋 from statement</span> : null}</div>
 
                   {/* reconciled + last paid dates */}
                   <div className="sub" style={{ fontSize: 11, display: "flex", gap: 12, flexWrap: "wrap", marginTop: -2 }}>
@@ -1241,7 +1241,7 @@ function UpcomingPayments({ jsonFetch, saved, openSaved, onNotice, needPin, vend
                     <div style={{ marginTop: 2, borderTop: "1px solid rgba(127,127,127,0.18)", paddingTop: 6, display: "flex", flexDirection: "column", gap: 3, maxHeight: 190, overflowY: "auto" }}>
                       {s.bills.map((b) => (
                         <div key={b.id} style={{ display: "flex", gap: 6, alignItems: "baseline", fontSize: 12 }}>
-                          <span className="ono" style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{b.doc_no || "—"}</span>
+                          <span className="ono" style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={b.is_statement ? `Statement balance — supersedes ${b.superseded_bills} older QB bill${b.superseded_bills === 1 ? "" : "s"} (${money(b.superseded_value)}) dated up to the statement` : (b.doc_no || "")}>{b.is_statement ? `📋 ${b.doc_no}${b.superseded_bills ? ` (replaces ${b.superseded_bills} QB bill${b.superseded_bills === 1 ? "" : "s"})` : ""}` : (b.doc_no || "—")}</span>
                           <span className="sub" style={{ fontSize: 11 }} title={`due ${(b.due || "").slice(0, 10) || "—"}`}>{b.overdue ? <span className="th-red">overdue</span> : ((b.due || "").slice(0, 10) || "—")}</span>
                           <span style={{ fontWeight: 600 }}>{money(b.balance)}</span>
                         </div>
